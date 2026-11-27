@@ -500,3 +500,52 @@ def test_validator_operations():
   assert "destination target" in V.validate(ds.MoveContentOperation(source_target=good, destination_target=bad), st)[1]
 
   assert V.validate(ds.FindTextOperation(query="q"), st) == (True, "Operation 'find_text' validated.")
+
+
+# ---------------------------------------------------------------- remaining exceptions
+
+
+def test_ai_provider_errors_are_bad_gateway_unless_they_are_configuration_problems():
+  from app.core import exceptions as exc_mod
+
+  failure = exc_mod.AIProviderError("Groq", "timeout")
+  config = exc_mod.AIProviderError("Groq", "missing key", is_config_error=True)
+  assert (failure.status_code, failure.detail) == (502, "Groq provider error: timeout")
+  assert (config.status_code, config.detail) == (400, "Groq provider error: missing key")
+
+
+def test_ffmpeg_errors_carry_stderr_and_show_the_exit_code_only_when_there_is_one():
+  from app.core import exceptions as exc_mod
+
+  plain = exc_mod.FFmpegError("bad input")
+  failed = exc_mod.FFmpegError("bad input", stderr="oops", returncode=1)
+  assert (plain.detail, plain.returncode, plain.stderr) == ("FFmpeg error: bad input", 0, "")
+  assert (failed.detail, failed.returncode, failed.stderr) == ("FFmpeg error: bad input (exit code: 1)", 1, "oops")
+
+
+def test_path_migration_creates_the_sentinel_folder_and_deep_target_folders(monkeypatch, tmp_path):
+  m, old, new, _ = _patch_paths(monkeypatch, tmp_path)
+  deep_sentinel = tmp_path / "state" / "nested" / ".migrated_v2"
+  monkeypatch.setattr(m, "SENTINEL_FILE", deep_sentinel)
+  (old / "history" / "a" / "b").mkdir(parents=True)
+  (old / "history" / "a" / "b" / "c.json").write_text("C")
+  (new / "history").mkdir(parents=True)
+
+  m.migrate_paths_if_needed()
+  assert (new / "history" / "a" / "b" / "c.json").read_text() == "C"
+  assert deep_sentinel.read_text(encoding="utf-8") == "done"
+
+
+def test_path_migration_without_legacy_dir_creates_a_deep_sentinel(monkeypatch, tmp_path):
+  m, _, _, _ = _patch_paths(monkeypatch, tmp_path)
+  deep_sentinel = tmp_path / "x" / "y" / ".migrated_v2"
+  monkeypatch.setattr(m, "SENTINEL_FILE", deep_sentinel)
+  m.migrate_paths_if_needed()
+  assert deep_sentinel.exists()
+
+
+def test_path_migration_accepts_an_existing_sentinel_folder(monkeypatch, tmp_path):
+  m, _, _, sentinel = _patch_paths(monkeypatch, tmp_path)
+  sentinel.parent.mkdir(parents=True)
+  m.migrate_paths_if_needed()
+  assert sentinel.exists()

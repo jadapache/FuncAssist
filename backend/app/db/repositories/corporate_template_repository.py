@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 from typing import Any, List, Optional
 
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
 from app.db.interfaces.corporate_template_repository import ICorporateTemplateRepository
 from app.db.models import CorporateTemplateModel
+from app.db.repositories.queries import AsyncQueries
 
 
 def _template_columns(item: dict[str, Any], template_id: str) -> dict[str, Any]:
@@ -25,23 +25,18 @@ def _template_columns(item: dict[str, Any], template_id: str) -> dict[str, Any]:
   }
 
 
-class CorporateTemplateRepository(ICorporateTemplateRepository):
+def _template_by_id(template_id: str):
+  return select(CorporateTemplateModel).where(CorporateTemplateModel.id == template_id)
+
+
+class CorporateTemplateRepository(AsyncQueries, ICorporateTemplateRepository):
   """PostgreSQL ORM repository for corporate document templates with injected AsyncSession."""
 
-  def __init__(self, session: AsyncSession) -> None:
-    self.session = session
-
   async def get(self, template_id: str) -> Optional[dict[str, Any]]:
-    stmt = select(CorporateTemplateModel).where(CorporateTemplateModel.id == template_id)
-    result = await self.session.execute(stmt)
-    row = result.scalar_one_or_none()
-    return row.to_dict() if row else None
+    return await self._first_dict(_template_by_id(template_id))
 
   async def list(self) -> List[dict[str, Any]]:
-    stmt = select(CorporateTemplateModel).order_by(CorporateTemplateModel.title.asc())
-    result = await self.session.execute(stmt)
-    items = result.scalars().all()
-    return [item.to_dict() for item in items]
+    return await self._all_dicts(select(CorporateTemplateModel).order_by(CorporateTemplateModel.title.asc()))
 
   async def upsert(self, item: dict[str, Any]) -> dict[str, Any]:
     tid = item.get("id")
@@ -49,8 +44,7 @@ class CorporateTemplateRepository(ICorporateTemplateRepository):
       raise ValueError("La plantilla corporativa debe tener un 'id'")
 
     columns = _template_columns(item, tid)
-    stmt = select(CorporateTemplateModel).where(CorporateTemplateModel.id == tid)
-    row = (await self.session.execute(stmt)).scalar_one_or_none()
+    row = await self._first(_template_by_id(tid))
     if row is None:
       row = CorporateTemplateModel(**columns, custom_content=item.get("custom_content"))
       self.session.add(row)
@@ -65,11 +59,4 @@ class CorporateTemplateRepository(ICorporateTemplateRepository):
     return row.to_dict()
 
   async def delete(self, template_id: str) -> bool:
-    stmt = select(CorporateTemplateModel).where(CorporateTemplateModel.id == template_id)
-    result = await self.session.execute(stmt)
-    row = result.scalar_one_or_none()
-    if row:
-      await self.session.delete(row)
-      await self.session.flush()
-      return True
-    return False
+    return await self._remove_first(_template_by_id(template_id))

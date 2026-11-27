@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -66,25 +67,22 @@ class AsyncUnitOfWork:
       await self.rollback()
     if self._context_manager is not None:
       await self._context_manager.__aexit__(exc_type, exc_val, exc_tb)
-    elif self.session is not None and hasattr(self.session, "close"):
-      res = self.session.close()
-      import inspect
-      if inspect.isawaitable(res):
-        await res
+    else:
+      await self._run("close")
 
   async def commit(self) -> None:
-    if self.session and hasattr(self.session, "commit"):
-      res = self.session.commit()
-      import inspect
-      if inspect.isawaitable(res):
-        await res
+    await self._run("commit")
 
   async def rollback(self) -> None:
-    if self.session and hasattr(self.session, "rollback"):
-      res = self.session.rollback()
-      import inspect
-      if inspect.isawaitable(res):
-        await res
+    await self._run("rollback")
+
+  async def _run(self, method: str) -> None:
+    """Call a session method when the session has it, awaiting the result when it is awaitable."""
+    action = getattr(self.session, method, None)
+    if action is not None:
+      result = action()
+      if inspect.isawaitable(result):
+        await result
 
 
 class SyncUnitOfWork:
@@ -119,13 +117,17 @@ class SyncUnitOfWork:
       self.rollback()
     if self._context_manager is not None:
       self._context_manager.__exit__(exc_type, exc_val, exc_tb)
-    elif self.session is not None and hasattr(self.session, "close"):
-      self.session.close()
+    else:
+      self._run("close")
 
   def commit(self) -> None:
-    if self.session and hasattr(self.session, "commit"):
-      self.session.commit()
+    self._run("commit")
 
   def rollback(self) -> None:
-    if self.session and hasattr(self.session, "rollback"):
-      self.session.rollback()
+    self._run("rollback")
+
+  def _run(self, method: str) -> None:
+    """Call a session method when the session has it."""
+    action = getattr(self.session, method, None)
+    if action is not None:
+      action()

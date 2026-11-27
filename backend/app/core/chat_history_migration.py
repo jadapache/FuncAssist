@@ -18,6 +18,7 @@ import logging
 
 from sqlalchemy import inspect, text
 
+from app.core.schema_migration import add_missing_columns, run_locked
 from app.db.database import get_sync_db
 
 logger = logging.getLogger(__name__)
@@ -33,57 +34,27 @@ COLUMNS: dict[str, tuple[str, str]] = {
 }
 
 
+def _add_missing(session, bind, dialect: str) -> list[str]:
+  added = add_missing_columns(session, inspect(bind), dialect, TABLE, COLUMNS)
+  if added is None:
+    # Fresh database: create_all will create the table with the new columns.
+    return []
+  session.commit()
+  if added:
+    logger.info("Added columns to %s: %s", TABLE, ", ".join(added))
+  else:
+    logger.info("Chat history summary schema already up to date.")
+  return added
+
+
 def migrate_chat_history_summary_if_needed() -> list[str]:
   """Add the summary columns when missing. Returns the columns that were added.
 
   Raises RuntimeError on failure so a broken schema is not silently served.
   """
-  added: list[str] = []
-  try:
-    with get_sync_db() as session:
-      bind = session.get_bind()
-      dialect = bind.dialect.name
-
-      has_lock = False
-      if dialect == "postgresql":
-        try:
-          session.execute(text(f"SELECT pg_advisory_xact_lock({CHAT_HISTORY_MIGRATION_LOCK_ID});"))
-          has_lock = True
-        except Exception as lock_exc:
-          logger.debug("Advisory lock acquisition skipped or failed: %s", lock_exc)
-
-      try:
-        inspector = inspect(bind)
-        if not inspector.has_table(TABLE):
-          # Fresh database: create_all will create the table with the new columns.
-          logger.info("Table %s does not exist yet; nothing to migrate.", TABLE)
-          return added
-
-        existing = {col["name"] for col in inspector.get_columns(TABLE)}
-        for name, (pg_type, generic_type) in COLUMNS.items():
-          if name in existing:
-            continue
-          if dialect == "postgresql":
-            session.execute(text(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS {name} {pg_type};"))
-          else:
-            session.execute(text(f"ALTER TABLE {TABLE} ADD COLUMN {name} {generic_type};"))
-          added.append(name)
-
-        session.commit()
-        if added:
-          logger.info("Added columns to %s: %s", TABLE, ", ".join(added))
-        else:
-          logger.info("Chat history summary schema already up to date.")
-      finally:
-        # The transaction lock is released by this transaction's commit/rollback. A session lock leaked
-        # here: after commit, the unlock could run on another pooled connection and never release it.
-        if has_lock:
-          session.rollback()  # no-op after commit; releases the lock on early-exit paths
-  except Exception as exc:
-    logger.error("Chat history summary migration failed: %s", exc)
-    raise RuntimeError(f"Chat history summary migration failed: {exc}") from exc
-
-  return added
+  return run_locked(
+    lambda: get_sync_db(), CHAT_HISTORY_MIGRATION_LOCK_ID, "Chat history summary migration", _add_missing
+  )
 
 
 def rollback_chat_history_summary() -> list[str]:

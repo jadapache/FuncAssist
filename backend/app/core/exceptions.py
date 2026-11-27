@@ -37,46 +37,70 @@ class BaseApplicationException(HTTPException):
         )
 
 
-class FeatureNotFoundError(BaseApplicationException):
-    """Raised when a requested feature or resource is not found.
-    
-    Maps to HTTP 404 Not Found.
-    """
-    
-    status_code = 404
-    detail = "Feature or resource not found"
-    
+def _with_reason(message: str, reason: Optional[str]) -> str:
+    """Append ': reason' to a message when a reason is given."""
+    return f"{message}: {reason}" if reason else message
+
+
+def _prefixed(prefix: Optional[str], message: str) -> str:
+    """Put 'prefix: ' before a message when there is a prefix."""
+    return f"{prefix}: {message}" if prefix else message
+
+
+def _chunk_label(chunk_index: Optional[int]) -> Optional[str]:
+    return f"Chunk {chunk_index}" if chunk_index is not None else None
+
+
+class _ResourceStateError(BaseApplicationException):
+    """Error about a resource, named by its identifier when one is given; `state` ends the message."""
+
+    state = ""
+
     def __init__(
         self,
         resource: str,
         identifier: Optional[str] = None,
         headers: Optional[dict[str, str]] = None,
     ):
-        detail = f"{resource} not found"
-        if identifier:
-            detail = f"{resource} '{identifier}' not found"
-        super().__init__(detail=detail, status_code=404, headers=headers)
+        subject = f"{resource} '{identifier}'" if identifier else resource
+        super().__init__(detail=f"{subject} {self.state}", status_code=self.status_code, headers=headers)
 
 
-class MissingContextError(BaseApplicationException):
-    """Raised when required context or configuration is missing.
-    
-    Maps to HTTP 400 Bad Request.
-    """
-    
-    status_code = 400
-    detail = "Missing required context or configuration"
-    
+class _ReasonedError(BaseApplicationException):
+    """Error whose message is a `template` filled with a subject, followed by an optional reason."""
+
+    template = "{}"
+
     def __init__(
         self,
-        context_type: str,
+        subject: str,
         reason: Optional[str] = None,
         headers: Optional[dict[str, str]] = None,
     ):
-        detail = f"Missing {context_type}"
-        if reason:
-            detail = f"{detail}: {reason}"
-        super().__init__(detail=detail, status_code=400, headers=headers)
+        detail = _with_reason(self.template.format(subject), reason)
+        super().__init__(detail=detail, status_code=self.status_code, headers=headers)
+
+
+class FeatureNotFoundError(_ResourceStateError):
+    """Raised when a requested feature or resource is not found.
+
+    Maps to HTTP 404 Not Found.
+    """
+
+    status_code = 404
+    detail = "Feature or resource not found"
+    state = "not found"
+
+
+class MissingContextError(_ReasonedError):
+    """Raised when required context or configuration is missing.
+
+    Maps to HTTP 400 Bad Request.
+    """
+
+    status_code = 400
+    detail = "Missing required context or configuration"
+    template = "Missing {}"
 
 
 class ValidationError(BaseApplicationException):
@@ -98,25 +122,15 @@ class ValidationError(BaseApplicationException):
         super().__init__(detail=detail, status_code=422, headers=headers)
 
 
-class IntegrationError(BaseApplicationException):
+class IntegrationError(_ReasonedError):
     """Raised when external service integration fails.
-    
+
     Maps to HTTP 502 Bad Gateway.
     """
-    
+
     status_code = 502
     detail = "External service integration failed"
-    
-    def __init__(
-        self,
-        service: str,
-        reason: Optional[str] = None,
-        headers: Optional[dict[str, str]] = None,
-    ):
-        detail = f"{service} integration failed"
-        if reason:
-            detail = f"{detail}: {reason}"
-        super().__init__(detail=detail, status_code=502, headers=headers)
+    template = "{} integration failed"
 
 
 class AIProviderError(BaseApplicationException):
@@ -129,79 +143,43 @@ class AIProviderError(BaseApplicationException):
     status_code = 502
     detail = "AI provider error"
     
-    def __init__(
-        self,
-        provider: str,
-        reason: str,
-        is_config_error: bool = False,
-        headers: Optional[dict[str, str]] = None,
-    ):
+    def __init__(self, provider: str, reason: str, is_config_error: bool = False, headers: Optional[dict[str, str]] = None):
         detail = f"{provider} provider error: {reason}"
         status = 400 if is_config_error else 502
         super().__init__(detail=detail, status_code=status, headers=headers)
 
 
-class DuplicateResourceError(BaseApplicationException):
+class DuplicateResourceError(_ResourceStateError):
     """Raised when attempting to create a duplicate resource.
-    
+
     Maps to HTTP 409 Conflict.
     """
-    
+
     status_code = 409
     detail = "Resource already exists"
-    
-    def __init__(
-        self,
-        resource: str,
-        identifier: Optional[str] = None,
-        headers: Optional[dict[str, str]] = None,
-    ):
-        detail = f"{resource} already exists"
-        if identifier:
-            detail = f"{resource} '{identifier}' already exists"
-        super().__init__(detail=detail, status_code=409, headers=headers)
+    state = "already exists"
 
 
-class OperationNotAllowedError(BaseApplicationException):
+class OperationNotAllowedError(_ReasonedError):
     """Raised when an operation is not allowed in the current state.
-    
+
     Maps to HTTP 403 Forbidden.
     """
-    
+
     status_code = 403
     detail = "Operation not allowed"
-    
-    def __init__(
-        self,
-        operation: str,
-        reason: Optional[str] = None,
-        headers: Optional[dict[str, str]] = None,
-    ):
-        detail = f"Operation '{operation}' not allowed"
-        if reason:
-            detail = f"{detail}: {reason}"
-        super().__init__(detail=detail, status_code=403, headers=headers)
+    template = "Operation '{}' not allowed"
 
 
-class StorageError(BaseApplicationException):
+class StorageError(_ReasonedError):
     """Raised when storage operations fail.
-    
+
     Maps to HTTP 500 Internal Server Error.
     """
-    
+
     status_code = 500
     detail = "Storage operation failed"
-    
-    def __init__(
-        self,
-        operation: str,
-        reason: Optional[str] = None,
-        headers: Optional[dict[str, str]] = None,
-    ):
-        detail = f"Storage operation '{operation}' failed"
-        if reason:
-            detail = f"{detail}: {reason}"
-        super().__init__(detail=detail, status_code=500, headers=headers)
+    template = "Storage operation '{}' failed"
 
 
 class AudioAnalysisError(BaseApplicationException):
@@ -222,9 +200,7 @@ class AudioAnalysisError(BaseApplicationException):
         filename: Optional[str] = None,
         headers: Optional[dict[str, str]] = None,
     ):
-        detail = f"Audio analysis failed: {reason}"
-        if filename:
-            detail = f"File '{filename}': {detail}"
+        detail = _prefixed(f"File '{filename}'" if filename else None, f"Audio analysis failed: {reason}")
         super().__init__(detail=detail, status_code=422, headers=headers)
 
 
@@ -240,13 +216,7 @@ class FFmpegError(BaseApplicationException):
     status_code = 422
     detail = "FFmpeg processing failed"
     
-    def __init__(
-        self,
-        message: str,
-        stderr: str = "",
-        returncode: int = 0,
-        headers: Optional[dict[str, str]] = None,
-    ):
+    def __init__(self, message: str, stderr: str = "", returncode: int = 0, headers: Optional[dict[str, str]] = None):
         self.stderr = stderr
         self.returncode = returncode
         detail = f"FFmpeg error: {message}"
@@ -273,9 +243,7 @@ class ChunkingError(BaseApplicationException):
         chunk_index: Optional[int] = None,
         headers: Optional[dict[str, str]] = None,
     ):
-        detail = f"Chunking failed: {reason}"
-        if chunk_index is not None:
-            detail = f"Chunk {chunk_index}: {detail}"
+        detail = _prefixed(_chunk_label(chunk_index), f"Chunking failed: {reason}")
         super().__init__(detail=detail, status_code=422, headers=headers)
 
 
@@ -298,7 +266,5 @@ class TranscriptionError(BaseApplicationException):
         headers: Optional[dict[str, str]] = None,
     ):
         self.chunk_index = chunk_index
-        detail = f"Transcription error: {message}"
-        if chunk_index is not None:
-            detail = f"Chunk {chunk_index}: {detail}"
+        detail = _prefixed(_chunk_label(chunk_index), f"Transcription error: {message}")
         super().__init__(detail=detail, status_code=422, headers=headers)

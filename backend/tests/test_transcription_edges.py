@@ -1,4 +1,4 @@
-"""Boundary cases of the transcription jobs, metrics, storage, SSE stream, service and schema migration."""
+"""Boundary cases of the transcription jobs, metrics, storage, SSE stream and service."""
 
 import asyncio
 import json
@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import pytest
 
 from app.api import transcription_stream as stream
-from app.core import transcription_migration as migration
 from app.features.transcription import jobs, metrics, progress, service, storage
 from app.features.transcription import whisper_cloud as wc
 from app.features.transcription.errors import TranscriptionJobError
@@ -478,31 +477,3 @@ async def test_saving_to_the_knowledge_base_tags_the_document(monkeypatch):
   assert set(seen["tags"]) == {"reunion", "transcripcion", "extra"} and seen["filename"] == "Acta.txt"
   await service.save_to_knowledge_base({**record, "metadata": {"title": "acta.TXT"}}, None)
   assert set(seen["tags"]) == {"reunion", "transcripcion"} and seen["filename"] == "acta.TXT"
-
-
-# --- schema migration -----------------------------------------------------------------
-
-
-class _Session:
-  def __init__(self, fail=False):
-    self.statements, self.fail = [], fail
-
-  def execute(self, statement):
-    if self.fail:
-      raise RuntimeError("no lock")
-    self.statements.append(str(statement))
-
-
-def test_the_advisory_lock_is_only_taken_on_postgresql_and_only_when_available():
-  assert migration._take_lock(_Session(), "sqlite") is False
-  session = _Session()
-  assert migration._take_lock(session, "postgresql") is True and "pg_advisory_xact_lock" in session.statements[0]
-  assert migration._take_lock(_Session(fail=True), "postgresql") is False
-
-
-def test_columns_are_added_with_the_syntax_of_the_dialect():
-  pg, generic = _Session(), _Session()
-  migration._add_column(pg, "postgresql", "user_id", "VARCHAR(64)", "VARCHAR(64)")
-  migration._add_column(generic, "sqlite", "started_at", "TIMESTAMP WITH TIME ZONE", "TIMESTAMP")
-  assert pg.statements == ["ALTER TABLE transcriptions ADD COLUMN IF NOT EXISTS user_id VARCHAR(64);"]
-  assert generic.statements == ["ALTER TABLE transcriptions ADD COLUMN started_at TIMESTAMP;"]

@@ -11,14 +11,12 @@ from __future__ import annotations
 
 import base64
 import logging
-import os
 import secrets
 import uuid
 from contextlib import contextmanager
 from typing import Any, Generator, Optional
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from sqlalchemy import delete, select
 
 from app.core.secrets import decrypt_secret, get_aesgcm, is_encrypted
 from app.db.interfaces.secret_repository import IUserSecretRepository
@@ -47,6 +45,46 @@ def _extract_secret_id(secret_id_or_ref: str) -> str:
   if secret_id_or_ref.startswith(SECRET_REF_PREFIX):
     return secret_id_or_ref[len(SECRET_REF_PREFIX):]
   return secret_id_or_ref.strip()
+
+
+def _encrypt(user_id: str, purpose: str, secret_id: str, plain_value: str) -> tuple[str, str]:
+  """Encrypt a value under a fresh nonce and return base64 ciphertext and nonce."""
+  nonce = secrets.token_bytes(12)
+  aad = _make_aad(user_id, purpose, secret_id)
+  ciphertext = _get_aesgcm().encrypt(nonce, plain_value.encode("utf-8"), aad)
+  return base64.b64encode(ciphertext).decode("utf-8"), base64.b64encode(nonce).decode("utf-8")
+
+
+def _decrypt_record(record: dict[str, Any], user_id: str) -> str:
+  """Decrypt a secret record with AES-256-GCM verification."""
+  try:
+    nonce = base64.b64decode(record["nonce"])
+    ciphertext = base64.b64decode(record["ciphertext"])
+    aad = _make_aad(user_id, record["purpose"], record["id"])
+    return _get_aesgcm().decrypt(nonce, ciphertext, aad).decode("utf-8")
+  except Exception as exc:
+    logger.warning("Decryption failed for secret %s: %s", record.get("id"), exc)
+    return ""
+
+
+def _owned_by(record: Optional[dict[str, Any]], user_id: str) -> bool:
+  """Tell whether the record exists and belongs to the user."""
+  return bool(record) and record.get("user_id") == user_id
+
+
+def _commit(uow: Optional[Any]) -> None:
+  """Commit when the scope owns a unit of work; a caller-provided session commits itself."""
+  if uow:
+    uow.commit()
+
+
+def _require_owner(repo: IUserSecretRepository, uow: Optional[Any], record: dict[str, Any], user_id: str, secret_id: str) -> None:
+  """Audit and refuse access to a secret that belongs to another user."""
+  if record.get("user_id") == user_id:
+    return
+  repo.record_audit_event(user_id=user_id, action="secret_access_denied", resource_type="secret", resource_id=secret_id)
+  _commit(uow)
+  raise PermissionError("Unauthorized access to requested secret")
 
 
 class SecretStore:
@@ -85,14 +123,7 @@ class SecretStore:
       raise ValueError("user_id, purpose, and plain_value are required")
 
     secret_id = str(uuid.uuid4())
-    nonce = secrets.token_bytes(12)
-    aad = _make_aad(user_id, purpose, secret_id)
-    aesgcm = _get_aesgcm()
-
-    ciphertext = aesgcm.encrypt(nonce, plain_value.encode("utf-8"), aad)
-    b64_cipher = base64.b64encode(ciphertext).decode("utf-8")
-    b64_nonce = base64.b64encode(nonce).decode("utf-8")
-
+    b64_cipher, b64_nonce = _encrypt(user_id, purpose, secret_id, plain_value)
     with self._uow_scope(db) as (repo, uow):
       repo.create(
         secret_id=secret_id,
@@ -102,9 +133,7 @@ class SecretStore:
         nonce=b64_nonce,
         key_version=CURRENT_KEY_VERSION,
       )
-      if uow:
-        uow.commit()
-
+      _commit(uow)
     return secret_id
 
   def get_secret(
@@ -117,7 +146,6 @@ class SecretStore:
     """Retrieve and decrypt a secret, verifying ownership and optional purpose."""
     if not user_id or not secret_id_or_ref:
       return ""
-
     if is_encrypted(secret_id_or_ref):
       return decrypt_secret(secret_id_or_ref)
 
@@ -126,35 +154,10 @@ class SecretStore:
       record = repo.get_by_id(secret_id)
       if not record:
         return ""
-
-      if record.get("user_id") != user_id:
-        repo.record_audit_event(
-          user_id=user_id,
-          action="secret_access_denied",
-          resource_type="secret",
-          resource_id=secret_id,
-        )
-        if uow:
-          uow.commit()
-        raise PermissionError("Unauthorized access to requested secret")
-
+      _require_owner(repo, uow, record, user_id, secret_id)
       if purpose and record.get("purpose") != purpose:
         raise ValueError("Secret purpose mismatch")
-
-      return self._decrypt_record(record, user_id)
-
-  def _decrypt_record(self, record: dict[str, Any], user_id: str) -> str:
-    """Decrypt a secret record with AES-256-GCM verification."""
-    try:
-      nonce = base64.b64decode(record["nonce"])
-      ciphertext = base64.b64decode(record["ciphertext"])
-      aad = _make_aad(user_id, record["purpose"], record["id"])
-      aesgcm = _get_aesgcm()
-      decrypted = aesgcm.decrypt(nonce, ciphertext, aad)
-      return decrypted.decode("utf-8")
-    except Exception as exc:
-      logger.warning("Decryption failed for secret %s: %s", record.get("id"), exc)
-      return ""
+      return _decrypt_record(record, user_id)
 
   def rotate_secret(
     self,
@@ -170,23 +173,17 @@ class SecretStore:
     secret_id = _extract_secret_id(secret_id_or_ref)
     with self._uow_scope(db) as (repo, uow):
       record = repo.get_by_id(secret_id)
-      if not record or record.get("user_id") != user_id:
+      if not _owned_by(record, user_id):
         raise PermissionError("Secret not found or access denied")
-
-      nonce = secrets.token_bytes(12)
-      aad = _make_aad(user_id, record["purpose"], secret_id)
-      aesgcm = _get_aesgcm()
-      ciphertext = aesgcm.encrypt(nonce, new_plain_value.encode("utf-8"), aad)
-
+      b64_cipher, b64_nonce = _encrypt(user_id, record["purpose"], secret_id, new_plain_value)
       repo.update_ciphertext(
         secret_id=secret_id,
         user_id=user_id,
-        ciphertext=base64.b64encode(ciphertext).decode("utf-8"),
-        nonce=base64.b64encode(nonce).decode("utf-8"),
+        ciphertext=b64_cipher,
+        nonce=b64_nonce,
         key_version=CURRENT_KEY_VERSION,
       )
-      if uow:
-        uow.commit()
+      _commit(uow)
       return secret_id
 
   def delete_secret(
@@ -206,10 +203,8 @@ class SecretStore:
         return False
       if record.get("user_id") != user_id:
         raise PermissionError("Cannot delete secret owned by another user")
-
       deleted = repo.delete(secret_id, user_id)
-      if uow:
-        uow.commit()
+      _commit(uow)
       return deleted
 
   def validate_secret_access(
@@ -220,35 +215,13 @@ class SecretStore:
     db: Optional[Any] = None,
   ) -> bool:
     """Check if the secret exists and belongs to the specified user."""
-    if not user_id or not secret_id_or_ref:
-      return False
     secret_id = _extract_secret_id(secret_id_or_ref)
     with self._uow_scope(db) as (repo, _):
       record = repo.get_by_id(secret_id)
-      if not record or record.get("user_id") != user_id:
+      if not _owned_by(record, user_id):
         return False
-      if expected_purpose and record.get("purpose") != expected_purpose:
-        return False
-      return True
-
-  def _record_audit_event(
-    self,
-    user_id: str,
-    action: str,
-    resource_id: str,
-    db: Optional[Any] = None,
-  ) -> None:
-    with self._uow_scope(db) as (repo, uow):
-      repo.record_audit_event(
-        user_id=user_id,
-        action=action,
-        resource_type="secret",
-        resource_id=resource_id,
-      )
-      if uow:
-        uow.commit()
+      return not expected_purpose or record.get("purpose") == expected_purpose
 
 
 # Singleton accessor
 secret_store = SecretStore()
-
