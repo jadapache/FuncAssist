@@ -6,8 +6,6 @@ import json
 import logging
 from typing import Any, Optional
 
-from sqlalchemy import select
-
 from app.core.secrets import (
   API_KEY_FIELDS,
   decrypt_ai_settings,
@@ -21,15 +19,30 @@ from app.db.repositories.settings_repository import SettingsRepository
 
 logger = logging.getLogger(__name__)
 
+_SCOPED_PREFIXES = ("conn:", "user_ai:")
+
+
+def _protect(key: str, value: Any) -> Any:
+  """Encrypt the secret parts of a setting value before it is stored or cached."""
+  if key == "ai" and isinstance(value, dict):
+    return encrypt_ai_settings(value)
+  if key in API_KEY_FIELDS and isinstance(value, str):
+    return encrypt_secret(value)
+  return value
+
+
+def _reveal(key: str, value: Any) -> Any:
+  """Decrypt the secret parts of a stored setting value."""
+  if key == "ai" and isinstance(value, dict):
+    return decrypt_ai_settings(value)
+  if key in API_KEY_FIELDS and isinstance(value, str):
+    return decrypt_secret(value)
+  return value
+
 
 def serialize_setting_val(key: str, value: Any) -> str:
   """Serialize a setting value, encrypting secret keys if appropriate."""
-  val_to_store = value
-  if key in API_KEY_FIELDS and isinstance(val_to_store, str):
-    val_to_store = encrypt_secret(val_to_store)
-  elif key == "ai" and isinstance(val_to_store, dict):
-    val_to_store = encrypt_ai_settings(val_to_store)
-  return json.dumps(val_to_store, ensure_ascii=False)
+  return json.dumps(_protect(key, value), ensure_ascii=False)
 
 
 def deserialize_setting_val(key: str, value_json: str) -> Any:
@@ -38,12 +51,20 @@ def deserialize_setting_val(key: str, value_json: str) -> Any:
     parsed = json.loads(value_json)
   except Exception:
     parsed = value_json
+  return _reveal(key, parsed)
 
-  if key in API_KEY_FIELDS and isinstance(parsed, str):
-    return decrypt_secret(parsed)
-  if key == "ai" and isinstance(parsed, dict):
-    return decrypt_ai_settings(parsed)
-  return parsed
+
+def _stored_json(key: str, db: Optional[Any]) -> Optional[str]:
+  """Read the stored JSON of a setting from the caller's session or a fresh unit of work."""
+  if db is not None:
+    return SettingsRepository(session=db).get_setting(key)
+  try:
+    from app.db.unit_of_work import SyncUnitOfWork
+    with SyncUnitOfWork() as uow:
+      return uow.settings.get_setting(key)
+  except Exception as exc:
+    logger.debug("Failed reading setting %s from DB: %s", key, exc)
+    return None
 
 
 def get_setting(
@@ -53,22 +74,10 @@ def get_setting(
   db: Optional[Any] = None,
 ) -> Any:
   """Retrieve a specific setting entry for a user, falling back to global scope."""
-  if db is not None:
-    repo = SettingsRepository(session=db)
-    val_json = repo.get_setting(key)
-    if val_json is not None:
-      return deserialize_setting_val(key, val_json)
-  else:
-    try:
-      from app.db.unit_of_work import SyncUnitOfWork
-      with SyncUnitOfWork() as uow:
-        val_json = uow.settings.get_setting(key)
-        if val_json is not None:
-          return deserialize_setting_val(key, val_json)
-    except Exception as exc:
-      logger.debug("Failed reading setting %s from DB: %s", key, exc)
-
-  if _CACHE_APP_SETTINGS and key in _CACHE_APP_SETTINGS:
+  val_json = _stored_json(key, db)
+  if val_json is not None:
+    return deserialize_setting_val(key, val_json)
+  if key in _CACHE_APP_SETTINGS:
     return deserialize_setting_val(key, json.dumps(_CACHE_APP_SETTINGS[key]))
   return default
 
@@ -82,8 +91,7 @@ def set_setting(
   """Save a single setting record per key in settings entity."""
   serialized = serialize_setting_val(key, value)
   if db is not None:
-    repo = SettingsRepository(session=db)
-    repo.set_setting(key, serialized)
+    SettingsRepository(session=db).set_setting(key, serialized)
     return
 
   try:
@@ -96,57 +104,42 @@ def set_setting(
     raise
 
 
-def load_app_settings(user_id: Optional[str] = None) -> dict[str, Any]:
-  """Load application settings from user preferences and global settings."""
-  res = dict(DEFAULT_APP_SETTINGS)
-
+def _stored_settings(user_id: Optional[str]) -> dict[str, Any]:
+  """Collect the global settings and the user's preferences stored in the database."""
+  stored: dict[str, Any] = {}
   try:
     from app.db.unit_of_work import SyncUnitOfWork
     with SyncUnitOfWork() as uow:
-      all_settings = uow.settings.get_all_settings()
-      for k, val_json in all_settings.items():
-        if k.startswith("conn:") or k.startswith("user_ai:"):
-          continue
-        res[k] = deserialize_setting_val(k, val_json)
-
+      for key, val_json in uow.settings.get_all_settings().items():
+        if not key.startswith(_SCOPED_PREFIXES):
+          stored[key] = deserialize_setting_val(key, val_json)
       if user_id:
-        prefs = uow.settings.get_user_preferences(user_id)
-        if prefs:
-          res.update(prefs)
+        stored.update(uow.settings.get_user_preferences(user_id) or {})
   except Exception as exc:
     logger.debug("Could not load app settings from DB: %s", exc)
+  return stored
 
-  if _CACHE_APP_SETTINGS:
-    for ck, cv in _CACHE_APP_SETTINGS.items():
-      if ck not in res or res[ck] is None:
-        res[ck] = cv
 
-  if "user_role" not in res or not res["user_role"]:
-    res["user_role"] = "admin"
-  if "display_name" not in res or not res["display_name"]:
-    res["display_name"] = "Usuario"
-  if "ai" in res and isinstance(res["ai"], dict):
+def load_app_settings(user_id: Optional[str] = None) -> dict[str, Any]:
+  """Load application settings from user preferences and global settings."""
+  res = {**DEFAULT_APP_SETTINGS, **_stored_settings(user_id)}
+  for key, value in _CACHE_APP_SETTINGS.items():
+    if res.get(key) is None:
+      res[key] = value
+  res["user_role"] = res.get("user_role") or "admin"
+  res["display_name"] = res.get("display_name") or "Usuario"
+  if isinstance(res.get("ai"), dict):
     res["ai"] = decrypt_ai_settings(res["ai"])
-
   return res
 
 
 def save_app_settings(payload: dict[str, Any], user_id: Optional[str] = None) -> dict[str, Any]:
   """Save application settings and update user preferences if user_id is provided."""
   target_user = user_id or ""
-  for k, v in payload.items():
-    set_setting(k, v, user_id=target_user)
-
+  for key, value in payload.items():
+    set_setting(key, value, user_id=target_user)
   if target_user:
     save_user_preferences(target_user, payload)
-
-  for k, v in payload.items():
-    if k == "ai" and isinstance(v, dict):
-      _CACHE_APP_SETTINGS[k] = encrypt_ai_settings(v)
-    elif k in API_KEY_FIELDS and isinstance(v, str):
-      _CACHE_APP_SETTINGS[k] = encrypt_secret(v)
-    else:
-      _CACHE_APP_SETTINGS[k] = v
-
-  return load_app_settings(user_id=target_user if target_user else None)
-
+  for key, value in payload.items():
+    _CACHE_APP_SETTINGS[key] = _protect(key, value)
+  return load_app_settings(user_id=user_id)

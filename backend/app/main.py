@@ -83,15 +83,45 @@ TAGS_METADATA = [
 ]
 
 
+_SWAGGER_PARAMETERS = {"persistAuthorization": True}
+_LOCAL_ORIGIN_REGEX = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+_CORS_RULES = {"allow_credentials": True, "allow_methods": ["*"], "allow_headers": ["*"]}
+
+
+def _require_setting(configured: str | None, variable: str) -> None:
+  """Stop the start-up when a required secret is neither configured nor in the environment."""
+  value = configured or os.getenv(variable)
+  if not value or not value.strip():
+    raise RuntimeError(f"{variable} environment variable is required to start the application")
+
+
+def _spa_response(full_path: str) -> FileResponse:
+  """Serve a built frontend file, or its index so client side routes resolve."""
+  if full_path == "api" or full_path.startswith("api/"):
+    raise HTTPException(status_code=404, detail="Not Found")
+  candidate = FRONTEND_DIST / full_path
+  if full_path and candidate.is_file():
+    return FileResponse(candidate)
+  return FileResponse(FRONTEND_DIST / "index.html")
+
+
+def _mount_frontend(app: FastAPI) -> None:
+  """Serve the built frontend, when there is one, from the same origin as the API."""
+  if not (FRONTEND_DIST / "index.html").exists():
+    return
+  assets_dir = FRONTEND_DIST / "assets"
+  if assets_dir.is_dir():
+    app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+  @app.get("/{full_path:path}", include_in_schema=False)
+  async def serve_spa(full_path: str = ""):
+    return _spa_response(full_path)
+
+
 def create_app() -> FastAPI:
   settings = get_settings()
-  secret = settings.secret_key or os.getenv("SECRET_KEY")
-  if not secret or not secret.strip():
-    raise RuntimeError("SECRET_KEY environment variable is required to start the application")
-
-  salt = settings.pbkdf2_salt or os.getenv("PBKDF2_SALT")
-  if not salt or not salt.strip():
-    raise RuntimeError("PBKDF2_SALT environment variable is required to start the application")
+  _require_setting(settings.secret_key, "SECRET_KEY")
+  _require_setting(settings.pbkdf2_salt, "PBKDF2_SALT")
 
   app = FastAPI(
     title="FuncAssist API",
@@ -101,36 +131,16 @@ def create_app() -> FastAPI:
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_tags=TAGS_METADATA,
-    swagger_ui_parameters={"persistAuthorization": True},
+    swagger_ui_parameters=_SWAGGER_PARAMETERS,
   )
 
-  app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-  )
+  app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_origin_regex=_LOCAL_ORIGIN_REGEX, **_CORS_RULES)
 
   app.include_router(health_router)
   app.include_router(me_router, prefix="/v1/me", include_in_schema=False)
   app.include_router(api_router)
 
-  if FRONTEND_DIST.is_dir() and (FRONTEND_DIST / "index.html").exists():
-    assets_dir = FRONTEND_DIST / "assets"
-    if assets_dir.is_dir():
-      app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
-
-    @app.get("/{full_path:path}", include_in_schema=False)
-    async def serve_spa(full_path: str = ""):
-      if full_path == "api" or full_path.startswith("api/"):
-        raise HTTPException(status_code=404, detail="Not Found")
-      candidate = FRONTEND_DIST / full_path
-      if full_path and candidate.is_file():
-        return FileResponse(candidate)
-      return FileResponse(FRONTEND_DIST / "index.html")
-
+  _mount_frontend(app)
   return app
 
 

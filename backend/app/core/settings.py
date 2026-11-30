@@ -22,21 +22,65 @@ load_dotenv(ROOT_DIR / ".env")
 _SECRET_FILE_VARS = ("SECRET_KEY", "PBKDF2_SALT")
 
 
+def _read_secret_file(variable: str, file_path: str) -> str:
+  """Contents of a secret file, refusing an unreadable or empty one."""
+  try:
+    value = Path(file_path).read_text(encoding="utf-8").strip()
+  except OSError as exc:
+    raise RuntimeError(f"{variable} apunta a un archivo ilegible: {file_path}") from exc
+  if not value:
+    raise RuntimeError(f"{variable} apunta a un archivo vacio: {file_path}")
+  return value
+
+
 def _load_secret_files() -> None:
   for name in _SECRET_FILE_VARS:
     file_path = os.getenv(f"{name}_FILE")
-    if not file_path:
-      continue
-    try:
-      value = Path(file_path).read_text(encoding="utf-8").strip()
-    except OSError as exc:
-      raise RuntimeError(f"{name}_FILE apunta a un archivo ilegible: {file_path}") from exc
-    if not value:
-      raise RuntimeError(f"{name}_FILE apunta a un archivo vacio: {file_path}")
-    os.environ[name] = value
+    if file_path:
+      os.environ[name] = _read_secret_file(f"{name}_FILE", file_path)
 
 
 _load_secret_files()
+
+
+def _url_from_password_file() -> str | None:
+  """Build the database URL from DATABASE_* variables and a password file, when one is configured."""
+  password_file = os.getenv("DATABASE_PASSWORD_FILE")
+  if not password_file:
+    return None
+  from urllib.parse import quote
+
+  password = _read_secret_file("DATABASE_PASSWORD_FILE", password_file)
+  host = os.getenv("DATABASE_HOST", "db")
+  port = os.getenv("DATABASE_PORT", "5432")
+  user = quote(os.getenv("DATABASE_USER", "funcassist"), safe="")
+  name = quote(os.getenv("DATABASE_NAME", "funcassist"), safe="")
+  return f"postgresql://{user}:{quote(password, safe='')}@{host}:{port}/{name}"
+
+
+def _with_psycopg_dialect(url: str) -> str:
+  """Rewrite a plain PostgreSQL URL to the psycopg dialect SQLAlchemy needs."""
+  for scheme in ("postgresql://", "postgres://"):
+    if url.startswith(scheme):
+      return "postgresql+psycopg://" + url[len(scheme):]
+  return url
+
+
+_DEFAULT_CORS_ORIGINS = (
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://localhost:6728",
+  "http://127.0.0.1:6728",
+  "http://tauri.localhost",
+  "https://tauri.localhost",
+  "tauri://localhost",
+)
+
+
+def _listed_origins(raw: str) -> set[str]:
+  """Origins of a comma separated list, trimmed and without trailing slashes."""
+  cleaned = (origin.strip().rstrip("/") for origin in raw.split(","))
+  return {origin for origin in cleaned if origin}
 
 
 def _get_user_data_dir() -> Path:
@@ -140,53 +184,25 @@ class Settings(BaseSettings):
     
     If for_sqlalchemy is True, ensures the URL dialect is postgresql+psycopg://.
     """
-    url = self.database_url or os.getenv("DATABASE_URL")
-    if not url and os.getenv("DATABASE_PASSWORD_FILE"):
-      password_file = os.getenv("DATABASE_PASSWORD_FILE")
-      try:
-        password = Path(password_file).read_text(encoding="utf-8").strip()
-      except OSError as exc:
-        raise RuntimeError(f"DATABASE_PASSWORD_FILE apunta a un archivo ilegible: {password_file}") from exc
-      if not password:
-        raise RuntimeError("DATABASE_PASSWORD_FILE apunta a un archivo vacio")
-      from urllib.parse import quote
-      host = os.getenv("DATABASE_HOST", "db")
-      port = os.getenv("DATABASE_PORT", "5432")
-      user = os.getenv("DATABASE_USER", "funcassist")
-      name = os.getenv("DATABASE_NAME", "funcassist")
-      url = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{quote(name, safe='')}"
-    if url and url.strip():
-      clean_url = url.strip()
-      if for_sqlalchemy:
-        if clean_url.startswith("postgresql://"):
-          clean_url = "postgresql+psycopg://" + clean_url[len("postgresql://"):]
-        elif clean_url.startswith("postgres://"):
-          clean_url = "postgresql+psycopg://" + clean_url[len("postgres://"):]
-      return clean_url
-    return None
+    url = self.database_url or os.getenv("DATABASE_URL") or _url_from_password_file()
+    clean_url = url.strip() if url else ""
+    if not clean_url:
+      return None
+    return _with_psycopg_dialect(clean_url) if for_sqlalchemy else clean_url
 
   def get_knowledge_db_url(self) -> str | None:
     return self.get_database_url(for_sqlalchemy=False)
 
   def get_database_params(self) -> dict[str, Any]:
     """Parse connection parameters from database_url if needed."""
-    url = self.get_database_url(for_sqlalchemy=False)
-    if not url:
-      return {
-        "host": "",
-        "port": 5432,
-        "user": "",
-        "password": "",
-        "database": "",
-      }
     from urllib.parse import urlparse
-    parsed = urlparse(url)
+    parsed = urlparse(self.get_database_url() or "")
     return {
       "host": parsed.hostname or "",
       "port": parsed.port or 5432,
       "user": parsed.username or "",
       "password": parsed.password or "",
-      "database": (parsed.path or "").lstrip("/"),
+      "database": parsed.path.lstrip("/"),
     }
 
   def get_knowledge_db_params(self) -> dict[str, Any]:
@@ -211,19 +227,9 @@ class Settings(BaseSettings):
     origins = {
       self.frontend_url.rstrip("/"),
       self.backend_url.rstrip("/"),
-      "http://localhost:5173",
-      "http://127.0.0.1:5173",
-      "http://localhost:6728",
-      "http://127.0.0.1:6728",
-      "http://tauri.localhost",
-      "https://tauri.localhost",
-      "tauri://localhost",
+      *_DEFAULT_CORS_ORIGINS,
+      *_listed_origins(self.cors_origins_str),
     }
-    if self.cors_origins_str:
-      for o in self.cors_origins_str.split(","):
-        cleaned = o.strip().rstrip("/")
-        if cleaned:
-          origins.add(cleaned)
     return [origin for origin in origins if origin]
 
 

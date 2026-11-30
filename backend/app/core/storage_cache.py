@@ -17,16 +17,19 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {
 }
 
 
+def _cache_key(scope: str, owner: str, name: str) -> str:
+  """Composite cache key isolating entries by scope, owner and name."""
+  return f"{scope}:{owner.strip()}:{name.strip()}"
+
+
 def make_conn_cache_key(org_id: str, integration_id: str) -> str:
   """Build isolated composite key for organization connection cache."""
-  resolved_org = (org_id or "default").strip()
-  return f"org:{resolved_org}:{integration_id.strip()}"
+  return _cache_key("org", org_id or "default", integration_id)
 
 
 def make_user_conn_cache_key(user_id: str, provider: str) -> str:
   """Build isolated composite key for user personal integration cache."""
-  resolved_user = (user_id or "").strip()
-  return f"user:{resolved_user}:{provider.strip()}"
+  return _cache_key("user", user_id or "", provider)
 
 
 def clear_storage_caches() -> None:

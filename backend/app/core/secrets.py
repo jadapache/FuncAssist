@@ -25,27 +25,25 @@ NONCE_SIZE = 12
 PBKDF2_ITERATIONS = 100_000
 
 
-def _get_master_secret() -> str:
-    """Obtiene la clave maestra (SECRET_KEY, cargada desde SECRET_KEY_FILE)."""
-    secret = os.getenv("SECRET_KEY")
-    if not secret:
+def _required_setting(variable: str, attribute: str) -> str:
+    """A required secret from its environment variable, else from the settings; refuses a missing or blank one."""
+    value = os.getenv(variable)
+    if not value:
         from app.core.settings import get_settings
 
-        secret = get_settings().secret_key
-    if not secret or not secret.strip():
-        raise RuntimeError("SECRET_KEY is required for encryption (provided by OpenBao via SECRET_KEY_FILE).")
-    return secret.strip()
+        value = getattr(get_settings(), attribute)
+    if not value or not value.strip():
+        raise RuntimeError(f"{variable} is required for encryption (provided by OpenBao via {variable}_FILE).")
+    return value.strip()
+
+
+def _get_master_secret() -> str:
+    """Obtiene la clave maestra (SECRET_KEY, cargada desde SECRET_KEY_FILE)."""
+    return _required_setting("SECRET_KEY", "secret_key")
 
 
 def _get_pbkdf2_salt() -> bytes:
-    salt = os.getenv("PBKDF2_SALT")
-    if not salt:
-        from app.core.settings import get_settings
-
-        salt = get_settings().pbkdf2_salt
-    if not salt or not salt.strip():
-        raise RuntimeError("PBKDF2_SALT is required for encryption (provided by OpenBao via PBKDF2_SALT_FILE).")
-    return salt.strip().encode("utf-8")
+    return _required_setting("PBKDF2_SALT", "pbkdf2_salt").encode("utf-8")
 
 
 @lru_cache(maxsize=4)

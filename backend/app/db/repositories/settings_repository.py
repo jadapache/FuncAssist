@@ -20,6 +20,17 @@ CORE_PREFERENCE_FIELDS = {
 }
 
 
+_PREFERENCE_ALIASES = {"provider": "inference_provider", "model": "inference_model", "lang": "language"}
+_IGNORED_KEYS = ("user_id", "id")
+
+
+def _flatten(prefs: UserPreferencesModel) -> Dict[str, Any]:
+  """Merge the free-form settings of a preferences row under its core columns."""
+  res = prefs.to_dict()
+  extra = res.pop("settings_json", {}) or {}
+  return {**extra, **res}
+
+
 class SettingsRepository(ISettingsRepository):
   """Implementación PostgreSQL SQLAlchemy para ISettingsRepository."""
 
@@ -44,46 +55,32 @@ class SettingsRepository(ISettingsRepository):
   def get_all_settings(self) -> Dict[str, str]:
     stmt = select(SettingModel)
     rows = self.session.scalars(stmt).all()
-    return {r.key: r.value_json for r in rows if r.key and r.value_json is not None}
+    return {r.key: r.value_json for r in rows if r.key}
 
   def get_user_preferences(self, user_id: str) -> Optional[Dict[str, Any]]:
     if not user_id:
       return None
-    stmt = select(UserPreferencesModel).where(UserPreferencesModel.user_id == user_id)
-    prefs = self.session.scalar(stmt)
-    if prefs:
-      res = prefs.to_dict()
-      extra = res.pop("settings_json", {}) or {}
-      return {**extra, **res}
-    return None
+    prefs = self._preferences_of(user_id)
+    return _flatten(prefs) if prefs else None
+
+  def _preferences_of(self, user_id: str) -> Optional[UserPreferencesModel]:
+    return self.session.scalar(select(UserPreferencesModel).where(UserPreferencesModel.user_id == user_id))
 
   def save_user_preferences(self, user_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
     if not user_id:
       return updates
-    stmt = select(UserPreferencesModel).where(UserPreferencesModel.user_id == user_id)
-    item = self.session.scalar(stmt)
+    item = self._preferences_of(user_id)
     if not item:
-      item = UserPreferencesModel(
-        id=str(uuid.uuid4()),
-        user_id=user_id,
-        settings_json={},
-      )
+      item = UserPreferencesModel(id=str(uuid.uuid4()), user_id=user_id, settings_json={})
       self.session.add(item)
 
     extra = dict(item.settings_json or {})
-    for k, v in updates.items():
-      if k in ("inference_provider", "provider"):
-        item.inference_provider = v
-      elif k in ("inference_model", "model"):
-        item.inference_model = v
-      elif k in ("language", "lang"):
-        item.language = v
-      elif k in CORE_PREFERENCE_FIELDS:
-        setattr(item, k, v)
-      elif k not in ("user_id", "id"):
-        extra[k] = v
+    for key, value in updates.items():
+      field = _PREFERENCE_ALIASES.get(key, key)
+      if field in CORE_PREFERENCE_FIELDS:
+        setattr(item, field, value)
+      elif key not in _IGNORED_KEYS:
+        extra[key] = value
     item.settings_json = extra
     self.session.flush()
-    res = item.to_dict()
-    extra = res.pop("settings_json", {}) or {}
-    return {**extra, **res}
+    return _flatten(item)

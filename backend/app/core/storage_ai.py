@@ -35,42 +35,41 @@ TRANSCRIPTION_PREFERENCE_KEYS = (
 )
 
 
+_RENAMED_PREFERENCES = {
+  "inference_provider": "provider",
+  "inference_model": "model",
+}
+_COPIED_PREFERENCES = (
+  "transcription_provider", "transcription_model",
+  "voice_command_provider", "voice_command_model", "ollama_base_url", "fallback_models", "fast_model",
+  *TRANSCRIPTION_PREFERENCE_KEYS,
+)
+
+
+def _ai_from_preferences(prefs: dict[str, Any]) -> dict[str, Any]:
+  """AI settings carried by the user's non-empty preferences."""
+  names = {**_RENAMED_PREFERENCES, **{key: key for key in _COPIED_PREFERENCES}}
+  return {ai_key: prefs[pref_key] for pref_key, ai_key in names.items() if prefs.get(pref_key)}
+
+
+def _is_private_key(name: str) -> bool:
+  """Tell whether a global AI setting is an API key, which users never inherit."""
+  return name.endswith("_api_key") or name == "api_key"
+
+
 def load_user_ai_settings(user_id: Optional[str] = None) -> dict[str, Any]:
   """Load user AI configuration from user_preferences and user_provider_credentials."""
   if not user_id:
     return load_app_settings().get("ai") or {}
 
-  ai_config: dict[str, Any] = {}
-
   # 1. Non-secret preferences from user_preferences
-  prefs = get_user_preferences(user_id)
-  if prefs:
-    if prefs.get("inference_provider"):
-      ai_config["provider"] = prefs["inference_provider"]
-    if prefs.get("inference_model"):
-      ai_config["model"] = prefs["inference_model"]
-    if prefs.get("transcription_provider"):
-      ai_config["transcription_provider"] = prefs["transcription_provider"]
-    if prefs.get("transcription_model"):
-      ai_config["transcription_model"] = prefs["transcription_model"]
-    for pk in [
-      "voice_command_provider", "voice_command_model", "ollama_base_url", "fallback_models", "fast_model",
-      *TRANSCRIPTION_PREFERENCE_KEYS,
-    ]:
-      if prefs.get(pk):
-        ai_config[pk] = prefs[pk]
-
+  ai_config = _ai_from_preferences(get_user_preferences(user_id))
   # 2. Encrypted credentials from user_provider_credentials (BYOK strictly per user)
-  creds = load_all_user_credentials(user_id)
-  ai_config.update(creds)
+  ai_config.update(load_all_user_credentials(user_id))
 
-  global_ai = load_app_settings().get("ai") or {}
   # Only inherit shareable settings (model defaults, ollama url), never private keys
-  inherited_global = {
-    k: v for k, v in global_ai.items()
-    if not k.endswith("_api_key") and k != "api_key"
-  }
-  merged = dict(inherited_global)
+  global_ai = load_app_settings().get("ai") or {}
+  merged = {k: v for k, v in global_ai.items() if not _is_private_key(k)}
   merged.update({k: v for k, v in ai_config.items() if v is not None})
   return merged
 

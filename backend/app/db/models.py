@@ -22,6 +22,46 @@ class Base(DeclarativeBase):
       setattr(self, k, v)
 
 
+def _iso(value: Optional[datetime]) -> Optional[str]:
+  """ISO text of a timestamp, or None when it is not set."""
+  return value.isoformat() if value else None
+
+
+def _json_or(raw: Optional[str], default: Any) -> Any:
+  """Parse stored JSON text, answering the default when it is empty or not valid."""
+  if not raw:
+    return default
+  try:
+    return json.loads(raw)
+  except Exception:
+    return default
+
+
+_VIDEO_EXTENSIONS = (".mp4", ".mkv", ".avi", ".mov", ".webm")
+
+
+def _transcription_slug(title: Optional[str], record_id: str) -> str:
+  """URL slug made of the title words and the first characters of the id."""
+  cleaned = re.sub(r"[^\w\s-]", "", (title or "transcripcion").lower())
+  slug_part = re.sub(r"[\s_-]+", "-", cleaned).strip("-")[:50]
+  short_id = record_id[:8]
+  return f"{slug_part}-{short_id}" if slug_part else short_id
+
+
+_CATALOG_CAMEL_ALIASES = {
+  "vram_required_mb": "vramRequiredMB",
+  "context_window": "contextWindow",
+  "download_size": "downloadSize",
+}
+
+
+def _format_vram(megabytes: int) -> str:
+  """Human readable VRAM need: megabytes below 1000, gigabytes above."""
+  if megabytes < 1000:
+    return f"~{megabytes} MB VRAM"
+  return f"~{round(megabytes / 1024, 1)} GB VRAM"
+
+
 class UserModel(Base):
   __tablename__ = "users"
 
@@ -47,7 +87,7 @@ class UserModel(Base):
       "password_hash": self.password_hash,
       "password_salt": self.password_salt,
       "status": self.status,
-      "created_at": self.created_at.isoformat() if self.created_at else None,
+      "created_at": _iso(self.created_at),
     }
 
 
@@ -70,7 +110,7 @@ class SettingModel(Base):
       "id": self.id,
       "key": self.key,
       "value": parsed,
-      "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+      "updated_at": _iso(self.updated_at),
     }
 
 
@@ -92,8 +132,8 @@ class OrganizationModel(Base):
       "id": self.id,
       "name": self.name,
       "slug": self.slug,
-      "created_at": self.created_at.isoformat() if self.created_at else None,
-      "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+      "created_at": _iso(self.created_at),
+      "updated_at": _iso(self.updated_at),
     }
 
 
@@ -124,7 +164,7 @@ class OrganizationMemberModel(Base):
       "organization_id": self.organization_id,
       "user_id": self.user_id,
       "role": self.role,
-      "created_at": self.created_at.isoformat() if self.created_at else None,
+      "created_at": _iso(self.created_at),
     }
 
 
@@ -154,8 +194,8 @@ class UserSecretModel(Base):
       "user_id": self.user_id,
       "purpose": self.purpose,
       "key_version": self.key_version,
-      "created_at": self.created_at.isoformat() if self.created_at else None,
-      "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+      "created_at": _iso(self.created_at),
+      "updated_at": _iso(self.updated_at),
     }
 
 
@@ -188,7 +228,7 @@ class UserPreferencesModel(Base):
       "transcription_model": self.transcription_model,
       "language": self.language or "es",
       "settings_json": self.settings_json or {},
-      "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+      "updated_at": _iso(self.updated_at),
     }
 
 
@@ -228,10 +268,10 @@ class UserProviderCredentialModel(Base):
       "secret_id": self.secret_id,
       "secret_ref": self.secret_ref,
       "status": self.status,
-      "last_validated_at": self.last_validated_at.isoformat() if self.last_validated_at else None,
+      "last_validated_at": _iso(self.last_validated_at),
       "validation_error": self.validation_error,
-      "created_at": self.created_at.isoformat() if self.created_at else None,
-      "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+      "created_at": _iso(self.created_at),
+      "updated_at": _iso(self.updated_at),
     }
 
 
@@ -270,10 +310,7 @@ class UserJiraConnectionModel(Base):
   user = relationship("UserModel", foreign_keys=[user_id])
 
   def to_dict(self) -> Dict[str, Any]:
-    try:
-      scopes = json.loads(self.scopes_json) if self.scopes_json else []
-    except Exception:
-      scopes = []
+    scopes = _json_or(self.scopes_json, [])
     return {
       "id": self.id,
       "user_id": self.user_id,
@@ -284,8 +321,8 @@ class UserJiraConnectionModel(Base):
       "expires_at": self.expires_at,
       "scopes": scopes,
       "status": self.status,
-      "created_at": self.created_at.isoformat() if self.created_at else None,
-      "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+      "created_at": _iso(self.created_at),
+      "updated_at": _iso(self.updated_at),
     }
 
 
@@ -316,7 +353,7 @@ class AuditEventModel(Base):
       "resource_id": self.resource_id,
       "details": self.details_json or {},
       "ip_address": self.ip_address,
-      "created_at": self.created_at.isoformat() if self.created_at else None,
+      "created_at": _iso(self.created_at),
     }
 
 
@@ -350,7 +387,7 @@ class OrganizationIntegrationModel(Base):
       "client_secret_ref": self.client_secret_ref,
       "status": self.status,
       "created_by": self.created_by,
-      "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+      "updated_at": _iso(self.updated_at),
     }
 
 
@@ -383,14 +420,8 @@ class UserIntegrationModel(Base):
   user = relationship("UserModel", foreign_keys=[user_id])
 
   def to_dict(self) -> Dict[str, Any]:
-    try:
-      scopes = json.loads(self.scopes_json) if self.scopes_json else []
-    except Exception:
-      scopes = []
-    try:
-      metadata = json.loads(self.connection_metadata_json) if self.connection_metadata_json else {}
-    except Exception:
-      metadata = {}
+    scopes = _json_or(self.scopes_json, [])
+    metadata = _json_or(self.connection_metadata_json, {})
     return {
       "id": self.id,
       "user_id": self.user_id,
@@ -401,8 +432,8 @@ class UserIntegrationModel(Base):
       "scopes": scopes,
       "metadata": metadata,
       "status": self.status,
-      "created_at": self.created_at.isoformat() if self.created_at else None,
-      "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+      "created_at": _iso(self.created_at),
+      "updated_at": _iso(self.updated_at),
     }
 
 
@@ -436,14 +467,11 @@ class McpServerModel(Base):
     from app.integrations.mcp_policy import approved_names, normalize_tools
 
     try:
-      tools = normalize_tools(json.loads(self.allowed_tools_json) if self.allowed_tools_json else [])
+      tools = normalize_tools(_json_or(self.allowed_tools_json, []))
     except Exception:
       tools = []
     allowed_tools = approved_names(tools)
-    try:
-      meta = json.loads(self.metadata_json) if self.metadata_json else {}
-    except Exception:
-      meta = {}
+    meta = _json_or(self.metadata_json, {})
     return {
       "id": self.id,
       "organization_id": self.organization_id,
@@ -457,8 +485,8 @@ class McpServerModel(Base):
       "tools": tools,
       "allowed_tools": allowed_tools,
       "metadata": meta,
-      "created_at": self.created_at.isoformat() if self.created_at else None,
-      "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+      "created_at": _iso(self.created_at),
+      "updated_at": _iso(self.updated_at),
     }
 
 
@@ -489,10 +517,7 @@ class ChatSessionModel(Base):
   user = relationship("UserModel", foreign_keys=[user_id])
 
   def to_dict(self) -> Dict[str, Any]:
-    try:
-      artifacts = json.loads(self.artifacts_json) if self.artifacts_json else []
-    except Exception:
-      artifacts = []
+    artifacts = _json_or(self.artifacts_json, [])
     return {
       "id": self.id,
       "user_id": self.user_id,
@@ -531,16 +556,10 @@ class ChatMessageModel(Base):
   def to_dict(self) -> Dict[str, Any]:
     sources = []
     if self.context_sources_json:
-      try:
-        sources = json.loads(self.context_sources_json)
-      except Exception:
-        sources = []
+      sources = _json_or(self.context_sources_json, [])
     attachments = []
     if self.attachments_json:
-      try:
-        attachments = json.loads(self.attachments_json)
-      except Exception:
-        attachments = []
+      attachments = _json_or(self.attachments_json, [])
     return {
       "id": self.id,
       "session_id": self.session_id,
@@ -573,10 +592,7 @@ class StandupModel(Base):
   def to_dict(self) -> Dict[str, Any]:
     sources = []
     if self.sources_json:
-      try:
-        sources = json.loads(self.sources_json)
-      except Exception:
-        sources = []
+      sources = _json_or(self.sources_json, [])
     return {
       "id": self.id,
       "user_id": self.user_id,
@@ -663,10 +679,7 @@ class AITemplateModel(Base):
   )
 
   def to_dict(self) -> Dict[str, Any]:
-    try:
-      parsed = json.loads(self.payload_json)
-    except Exception:
-      parsed = {}
+    parsed = _json_or(self.payload_json, {})
     return {
       "id": self.id,
       "template_type": self.template_type,
@@ -674,8 +687,8 @@ class AITemplateModel(Base):
       "tag": self.tag or parsed.get("tag"),
       "version": self.version,
       "updated_by": self.updated_by,
-      "created_at": self.created_at.isoformat() if self.created_at else None,
-      "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+      "created_at": _iso(self.created_at),
+      "updated_at": _iso(self.updated_at),
       **parsed,
     }
 
@@ -702,10 +715,7 @@ class AITemplateVersionModel(Base):
   template = relationship("AITemplateModel", foreign_keys=[template_id])
 
   def to_dict(self) -> Dict[str, Any]:
-    try:
-      parsed = json.loads(self.payload_json)
-    except Exception:
-      parsed = {}
+    parsed = _json_or(self.payload_json, {})
     return {
       "id": self.id,
       "template_id": self.template_id,
@@ -715,7 +725,7 @@ class AITemplateVersionModel(Base):
       "version": self.version,
       "change_summary": self.change_summary,
       "created_by": self.created_by,
-      "created_at": self.created_at.isoformat() if self.created_at else None,
+      "created_at": _iso(self.created_at),
       **parsed,
     }
 
@@ -760,56 +770,31 @@ class TranscriptionModel(Base):
   )
 
   def to_dict(self) -> Dict[str, Any]:
-    try:
-      segments = json.loads(self.segments_json) if self.segments_json else []
-    except Exception:
-      segments = []
-    try:
-      progress = json.loads(self.progress_json) if self.progress_json else None
-    except Exception:
-      progress = None
-
-    try:
-      summary = json.loads(self.summary_json) if self.summary_json else None
-    except Exception:
-      summary = None
-
-    try:
-      meta = json.loads(self.metadata_json) if self.metadata_json else {}
-    except Exception:
-      meta = {}
-
-    created_iso = self.created_at.isoformat() if self.created_at else datetime.now(timezone.utc).isoformat()
-    cleaned = re.sub(r"[^\w\s-]", "", (self.title or "transcripcion").lower())
-    slug_part = re.sub(r"[\s_-]+", "-", cleaned).strip("-")[:50]
-    short_id = self.id[:8] if len(self.id) >= 8 else self.id
-    slug = f"{slug_part}-{short_id}" if slug_part else short_id
+    meta = _json_or(self.metadata_json, {})
+    created_iso = _iso(self.created_at) or datetime.now(timezone.utc).isoformat()
     record_fields = {k: meta.pop(k) for k in TRANSCRIPTION_RECORD_META_KEYS if k in meta}
 
     return {
       **record_fields,
       "id": self.id,
-      "slug": slug,
+      "slug": _transcription_slug(self.title, self.id),
       "user_id": self.user_id,
-      "progress": progress,
+      "progress": _json_or(self.progress_json, None),
       "error_code": self.error_code,
-      "started_at": self.started_at.isoformat() if self.started_at else None,
-      "finished_at": self.finished_at.isoformat() if self.finished_at else None,
+      "started_at": _iso(self.started_at),
+      "finished_at": _iso(self.finished_at),
       "media_id": self.id,
       "title": self.title,
       "description": self.description or "",
-      "original_filename": self.original_filename or "",
-      "filename": self.original_filename or "",
-      "stored_filename": self.stored_filename or "",
-      "path": self.audio_path or "",
+      **self._file_names(),
       "created_at": created_iso,
       "status": self.status,
       "language": self.language,
       "duration_seconds": self.duration_seconds,
       "model_info": self.model_info or "Whisper",
-      "segments": segments,
+      "segments": _json_or(self.segments_json, []),
       "text": self.text or "",
-      "summary": summary,
+      "summary": _json_or(self.summary_json, None),
       "saved_to_knowledge": bool(meta.get("saved_to_knowledge", False)),
       "document_id": meta.get("document_id"),
       "metadata": {
@@ -817,19 +802,32 @@ class TranscriptionModel(Base):
         "description": self.description or "",
         **meta,
       },
-      "media": {
-        "id": self.id,
-        "transcription_id": self.id,
-        "original_filename": self.original_filename or "",
-        "filename": self.original_filename or "",
-        "title": self.title,
-        "description": self.description or "",
-        "created_at": created_iso,
-        **meta.get("media", {}),
-        "stored_filename": self.stored_filename or meta.get("media", {}).get("stored_filename", ""),
-        "path": self.audio_path or meta.get("media", {}).get("path", ""),
-        "is_video": (self.stored_filename or "").endswith((".mp4", ".mkv", ".avi", ".mov", ".webm")),
-      },
+      "media": self._media_block(meta.get("media", {}), created_iso),
+    }
+
+  def _file_names(self) -> Dict[str, str]:
+    original = self.original_filename or ""
+    return {
+      "original_filename": original,
+      "filename": original,
+      "stored_filename": self.stored_filename or "",
+      "path": self.audio_path or "",
+    }
+
+  def _media_block(self, stored_media: Dict[str, Any], created_iso: str) -> Dict[str, Any]:
+    """Describe the media file, letting the stored media metadata fill what the row lacks."""
+    return {
+      "id": self.id,
+      "transcription_id": self.id,
+      "original_filename": self.original_filename or "",
+      "filename": self.original_filename or "",
+      "title": self.title,
+      "description": self.description or "",
+      "created_at": created_iso,
+      **stored_media,
+      "stored_filename": self.stored_filename or stored_media.get("stored_filename", ""),
+      "path": self.audio_path or stored_media.get("path", ""),
+      "is_video": (self.stored_filename or "").endswith(_VIDEO_EXTENSIONS),
     }
 
 
@@ -854,10 +852,7 @@ class CorporateTemplateModel(Base):
   )
 
   def to_dict(self) -> Dict[str, Any]:
-    try:
-      tags = json.loads(self.tags_json) if self.tags_json else []
-    except Exception:
-      tags = []
+    tags = _json_or(self.tags_json, [])
     res: Dict[str, Any] = {
       "id": self.id,
       "title": self.title,
@@ -895,16 +890,6 @@ class AIModelCatalogModel(Base):
   )
 
   def to_dict(self) -> Dict[str, Any]:
-    try:
-      parsed = json.loads(self.payload_json)
-    except Exception:
-      parsed = {}
-    features = []
-    if self.required_features:
-      try:
-        features = json.loads(self.required_features)
-      except Exception:
-        features = []
     res = {
       "id": self.id,
       "provider": self.provider,
@@ -912,21 +897,19 @@ class AIModelCatalogModel(Base):
       "name": self.name,
       "is_free": self.is_free,
       "tier_type": self.tier_type,
-      **parsed,
+      **_json_or(self.payload_json, {}),
     }
+    for field, camel in _CATALOG_CAMEL_ALIASES.items():
+      value = getattr(self, field)
+      if value is not None:
+        res[field] = value
+        res[camel] = value
     if self.vram_required_mb is not None:
-      res["vram_required_mb"] = self.vram_required_mb
-      res["vramRequiredMB"] = self.vram_required_mb
-      res["vram_formatted"] = f"~{self.vram_required_mb} MB VRAM" if self.vram_required_mb < 1000 else f"~{round(self.vram_required_mb / 1024, 1)} GB VRAM"
-    if self.context_window is not None:
-      res["context_window"] = self.context_window
-      res["contextWindow"] = self.context_window
-    if self.download_size is not None:
-      res["download_size"] = self.download_size
-      res["downloadSize"] = self.download_size
+      res["vram_formatted"] = _format_vram(self.vram_required_mb)
     if self.tier is not None:
       res["tier"] = self.tier
     if self.required_features is not None:
+      features = _json_or(self.required_features, [])
       res["required_features"] = features
       res["requiredFeatures"] = features
     return res

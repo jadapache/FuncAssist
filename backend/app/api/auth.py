@@ -63,56 +63,53 @@ class AuthResponse(BaseModel):
     user: dict[str, Any]
 
 
+_PASSWORD_RULE = "La contraseña debe tener al menos 10 caracteres, una letra mayúscula, un número y un carácter especial."
+
+
+def _bad_request(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
+
+
+def _require_valid_email(email: str) -> None:
+    if not EMAIL_REGEX.match(email):
+        raise _bad_request("El correo electrónico ingresado no es válido.")
+
+
+def _require_valid_password(password: str) -> None:
+    if not PASSWORD_REGEX.match(password):
+        raise _bad_request(_PASSWORD_RULE)
+
+
+def _start_session(response: Response, user: dict[str, Any], default_role: str) -> None:
+    """Sign the user in: issue the access token and set it as the session cookie."""
+    token = create_access_token({
+        "sub": str(user["id"]),
+        "username": str(user["username"]),
+        "role": str(user.get("role", default_role)),
+    })
+    set_session_cookie(response, token)
+
+
 @router.post("/register", response_model=AuthResponse)
 async def register(
     body: RegisterRequest,
     response: Response,
     user_repo: IUserRepository = Depends(get_user_repository),
 ) -> dict[str, Any]:
-    username = body.username.strip()
+    username = body.username  # already trimmed and checked by the request model
     full_name = body.full_name.strip()
     email = body.email.strip()
 
-    if not username or len(username) < 3 or len(username) > 20:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El nombre de usuario debe tener entre 3 y 20 caracteres.",
-        )
-    if not USERNAME_REGEX.match(username):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El nombre de usuario admite solo letras y números",
-        )
+    if len(username) < 3:
+        raise _bad_request("El nombre de usuario debe tener entre 3 y 20 caracteres.")
     if not full_name:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El nombre completo es requerido.",
-        )
-    if len(full_name) > 80:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El nombre completo no puede superar los 80 caracteres.",
-        )
-    if not email or not EMAIL_REGEX.match(email):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El correo electrónico ingresado no es válido.",
-        )
-    if not PASSWORD_REGEX.match(body.password):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La contraseña debe tener al menos 10 caracteres, una letra mayúscula, un número y un carácter especial.",
-        )
-
-    existing = await user_repo.get_by_username(username)
-    if existing:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"El usuario '{username}' ya está registrado.",
-        )
+        raise _bad_request("El nombre completo es requerido.")
+    _require_valid_email(email)
+    _require_valid_password(body.password)
+    if await user_repo.get_by_username(username):
+        raise _bad_request(f"El usuario '{username}' ya está registrado.")
 
     pwd_hash, pwd_salt = hash_password(body.password)
-
     user = await user_repo.create_user_with_password(
         username=username,
         password_hash=pwd_hash,
@@ -124,15 +121,8 @@ async def register(
     )
 
     clean_user = _sanitize_user(user)
-    user_status = clean_user.get("status", "pending")
-
-    if user_status == "approved":
-        token = create_access_token({
-            "sub": str(clean_user["id"]),
-            "username": str(clean_user["username"]),
-            "role": str(clean_user.get("role", "admin")),
-        })
-        set_session_cookie(response, token)
+    if clean_user.get("status", "pending") == "approved":
+        _start_session(response, clean_user, default_role="admin")
         return {
             "status": "approved",
             "message": "Cuenta creada y aprobada automáticamente como Administrador.",
@@ -186,12 +176,7 @@ async def login(
         )
 
     clean_user = _sanitize_user(user)
-    token = create_access_token({
-        "sub": str(clean_user["id"]),
-        "username": str(clean_user["username"]),
-        "role": str(clean_user.get("role", "user")),
-    })
-    set_session_cookie(response, token)
+    _start_session(response, clean_user, default_role="user")
 
     return {
         "status": user_status,
@@ -221,43 +206,34 @@ class UpdateProfileRequest(BaseModel):
     password: Optional[str] = None
 
 
+def _profile_updates(body: UpdateProfileRequest) -> dict[str, Any]:
+    """Fields to change from a profile request: only the non-empty ones, validated."""
+    updates: dict[str, Any] = {}
+    full_name = (body.full_name or "").strip()
+    if len(full_name) > 80:
+        raise _bad_request("El nombre completo no puede superar los 80 caracteres.")
+    if full_name:
+        updates["full_name"] = full_name
+
+    email = (body.email or "").strip()
+    if email:
+        _require_valid_email(email)
+        updates["email"] = email
+
+    password = (body.password or "").strip()
+    if password:
+        _require_valid_password(password)
+        updates["password_hash"], updates["password_salt"] = hash_password(password)
+    return updates
+
+
 @router.put("/me")
 async def update_me(
     body: UpdateProfileRequest,
     current_user: dict[str, Any] = Depends(get_current_user),
     user_repo: IUserRepository = Depends(get_user_repository),
 ) -> dict[str, Any]:
-    updates: dict[str, Any] = {}
-    if body.full_name is not None:
-        full_name = body.full_name.strip()
-        if len(full_name) > 80:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="El nombre completo no puede superar los 80 caracteres.",
-            )
-        if full_name:
-            updates["full_name"] = full_name
-
-    if body.email is not None and body.email.strip():
-        email = body.email.strip()
-        if not EMAIL_REGEX.match(email):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="El correo electrónico ingresado no es válido.",
-            )
-        updates["email"] = email
-
-    if body.password is not None and body.password.strip():
-        pwd = body.password.strip()
-        if not PASSWORD_REGEX.match(pwd):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="La contraseña debe tener al menos 10 caracteres, una letra mayúscula, un número y un carácter especial.",
-            )
-        pwd_hash, pwd_salt = hash_password(pwd)
-        updates["password_hash"] = pwd_hash
-        updates["password_salt"] = pwd_salt
-
+    updates = _profile_updates(body)
     if updates:
         updated = await user_repo.update(current_user["id"], updates)
         if updated:
@@ -276,18 +252,20 @@ async def get_access_requests(
     return {"requests": clean_pending}
 
 
+async def _review_access_request(user_repo: IUserRepository, user_id: str, new_status: str) -> dict[str, Any]:
+    if not await user_repo.get_by_id(user_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Solicitud no encontrada.")
+    updated = await user_repo.update_user_status(user_id, new_status)
+    return {"status": new_status, "user": _sanitize_user(updated or {})}
+
+
 @router.post("/access-requests/{user_id}/approve")
 async def approve_access_request(
     user_id: str,
     _admin: dict[str, Any] = Depends(get_current_admin_user),
     user_repo: IUserRepository = Depends(get_user_repository),
 ) -> dict[str, Any]:
-    user = await user_repo.get_by_id(user_id)
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Solicitud no encontrada.")
-    updated = await user_repo.update_user_status(user_id, "approved")
-    clean_user = _sanitize_user(updated or {})
-    return {"status": "approved", "user": clean_user}
+    return await _review_access_request(user_repo, user_id, "approved")
 
 
 @router.post("/access-requests/{user_id}/reject")
@@ -296,9 +274,4 @@ async def reject_access_request(
     _admin: dict[str, Any] = Depends(get_current_admin_user),
     user_repo: IUserRepository = Depends(get_user_repository),
 ) -> dict[str, Any]:
-    user = await user_repo.get_by_id(user_id)
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Solicitud no encontrada.")
-    updated = await user_repo.update_user_status(user_id, "rejected")
-    clean_user = _sanitize_user(updated or {})
-    return {"status": "rejected", "user": clean_user}
+    return await _review_access_request(user_repo, user_id, "rejected")

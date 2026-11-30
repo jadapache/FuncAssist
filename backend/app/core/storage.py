@@ -90,9 +90,9 @@ from app.features.transcription.storage import (
 
 def _resolve_secret() -> str:
   settings = get_settings()
-  secret = settings.secret_key or os.getenv("SECRET_KEY")
-  if secret and secret.strip():
-    return secret.strip()
+  secret = (settings.secret_key or os.getenv("SECRET_KEY") or "").strip()
+  if secret:
+    return secret
 
   raise RuntimeError(
     "SECRET_KEY environment variable is required for application storage and encryption. "
