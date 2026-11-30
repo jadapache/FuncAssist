@@ -1,0 +1,74 @@
+# authentik como proveedor de identidad del endpoint MCP de FuncAssist (ver docs/AUTHENTIK_MCP.md).
+# Se usa junto al compose principal:
+#   docker compose -f compose.yaml -f compose.authentik.yaml up -d
+# FuncAssist solo valida los tokens que emite authentik; no guarda ninguna credencial suya.
+#
+# Variables obligatorias en .env: AUTHENTIK_HOST, AUTHENTIK_PUBLIC_URL, AUTHENTIK_PG_PASS, AUTHENTIK_SECRET_KEY.
+services:
+  backend:
+    environment:
+      # El emisor es la URL pública; el JWKS se lee por la red interna (alias de authentik-proxy en el puerto 443).
+      MCP_OAUTH_ISSUER: ${AUTHENTIK_PUBLIC_URL:?AUTHENTIK_PUBLIC_URL es obligatoria}/application/o/funcassist-mcp/
+      MCP_OAUTH_JWKS_URL: https://${AUTHENTIK_HOST:?AUTHENTIK_HOST es obligatoria}/application/o/funcassist-mcp/jwks/
+      # authentik fija `aud` = client_id: la URL del endpoint viaja en la claim `mcp_resource` (ver el blueprint).
+      MCP_OAUTH_AUDIENCE: ${FRONTEND_URL:?FRONTEND_URL es obligatoria}/mcp
+      MCP_OAUTH_AUDIENCE_CLAIM: mcp_resource
+      MCP_OAUTH_USER_CLAIM: preferred_username
+      MCP_OAUTH_CLIENT_CLAIM: azp
+    depends_on:
+      authentik-proxy: { condition: service_started }
+  authentik-db:
+    image: docker.io/library/postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: authentik
+      POSTGRES_USER: authentik
+      POSTGRES_PASSWORD: ${AUTHENTIK_PG_PASS:?AUTHENTIK_PG_PASS es obligatoria}
+    volumes: [authentik_db:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U authentik -d authentik"], interval: 30s, timeout: 5s, retries: 5, start_period: 20s }
+  authentik-server:
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.8.7}
+    command: server
+    restart: unless-stopped
+    shm_size: 512mb
+    # Solo se alcanza a través de authentik-proxy (TLS). Las cabeceras X-Forwarded-* se aceptan desde la red de compose.
+    expose: ["9000"]
+    environment: &authentik_env
+      AUTHENTIK_POSTGRESQL__HOST: authentik-db
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_PG_PASS}
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:?AUTHENTIK_SECRET_KEY es obligatoria}
+      AUTHENTIK_WEB__BASE_URL: ${AUTHENTIK_PUBLIC_URL}
+      AUTHENTIK_MCP_RESOURCE: ${FRONTEND_URL}/mcp
+    volumes: [authentik_data:/data]
+    depends_on:
+      authentik-db: { condition: service_healthy }
+  authentik-worker:
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.8.7}
+    command: worker
+    restart: unless-stopped
+    shm_size: 512mb
+    # Sin el socket de Docker: solo hace falta para desplegar outposts automáticamente y da control del host.
+    environment: *authentik_env
+    volumes:
+      - authentik_data:/data
+      - ./docker/authentik/blueprints:/blueprints/custom:ro
+    depends_on:
+      authentik-db: { condition: service_healthy }
+  # Termina TLS para authentik con el mismo certificado de FuncAssist (SAN debe cubrir AUTHENTIK_HOST).
+  authentik-proxy:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    ports: ["${AUTHENTIK_PORT:-9443}:443"]
+    volumes:
+      - ./docker/authentik/proxy.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${TLS_CERT_DIR:-./certs}:/etc/nginx/certs:ro
+    networks:
+      default:
+        # Así el backend resuelve AUTHENTIK_HOST sin salir de la red de compose.
+        aliases: ["${AUTHENTIK_HOST}"]
+    depends_on: [authentik-server]
+volumes:
+  authentik_db:
+  authentik_data:
