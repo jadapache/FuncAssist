@@ -59,6 +59,33 @@ def test_wrong_audience_issuer_signature_or_expiry_are_rejected():
   assert reason(make(sub=None)) == "invalid"
 
 
+OWN = o.OAuthConfig(issuer=ISS, jwks_url="https://idp.example.org/jwks", audience=AUD, audience_claim="mcp_resource")
+
+
+def own_reason(token):
+  with pytest.raises(o.TokenRejected) as info:
+    o.validate_access_token(token, OWN, resolve)
+  return info.value.reason
+
+
+def test_audience_can_be_checked_in_its_own_claim_when_aud_is_the_client_id():
+  ok = make({"aud": "claude-app", "mcp_resource": AUD})
+  assert o.validate_access_token(ok, OWN, resolve).user == "ana"
+  assert o.validate_access_token(make({"aud": "x", "mcp_resource": ["other", AUD]}), OWN, resolve).client == "claude-app"
+  assert o.validate_access_token(make({"mcp_resource": AUD}, aud=None), OWN, resolve).user == "ana"
+  for bad in ({"mcp_resource": "https://other.example.org/mcp"}, {"mcp_resource": 7}, {"mcp_resource": [3]}):
+    assert own_reason(make({"aud": "claude-app", **bad})) == "audience_mismatch"
+  assert own_reason(make({"aud": AUD})) == "audience_mismatch"  # aud alone no longer counts
+  assert own_reason(make({"mcp_resource": AUD, "iss": "https://evil.example.org"})) == "issuer_mismatch"
+
+
+def test_audience_claim_comes_from_settings():
+  s = SimpleNamespace(mcp_oauth_issuer=ISS, mcp_oauth_jwks_url="https://idp.example.org/jwks", mcp_oauth_audience=AUD,
+                      mcp_oauth_user_claim="preferred_username", mcp_oauth_client_claim="azp",
+                      mcp_oauth_audience_claim=" mcp_resource ", backend_url="http://backend:8000")
+  assert o.load_config(s).audience_claim == "mcp_resource"
+
+
 def test_long_lived_tokens_are_rejected():
   now = int(time.time())
   assert reason(make({"iat": now, "exp": now + o.MAX_ACCESS_TOKEN_SECONDS + 1})) == "lifetime_too_long"
@@ -88,7 +115,7 @@ def test_a_key_that_cannot_be_resolved_is_rejected():
 
 def _settings(**over):
   base = dict(mcp_oauth_issuer=ISS, mcp_oauth_jwks_url="https://idp.example.org/jwks", mcp_oauth_audience="",
-              mcp_oauth_user_claim="email", mcp_oauth_client_claim="client_id", backend_url="https://funcassist.example.org/")
+              mcp_oauth_user_claim="email", mcp_oauth_client_claim="client_id", mcp_oauth_audience_claim="", backend_url="https://funcassist.example.org/")
   return SimpleNamespace(**{**base, **over})
 
 

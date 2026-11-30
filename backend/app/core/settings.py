@@ -175,6 +175,7 @@ class Settings(BaseSettings):
   mcp_oauth_issuer: str = Field(default="", validation_alias="MCP_OAUTH_ISSUER")
   mcp_oauth_jwks_url: str = Field(default="", validation_alias="MCP_OAUTH_JWKS_URL")
   mcp_oauth_audience: str = Field(default="", validation_alias="MCP_OAUTH_AUDIENCE")
+  mcp_oauth_audience_claim: str = Field(default="", validation_alias="MCP_OAUTH_AUDIENCE_CLAIM")
   mcp_oauth_user_claim: str = Field(default="preferred_username", validation_alias="MCP_OAUTH_USER_CLAIM")
   mcp_oauth_client_claim: str = Field(default="azp", validation_alias="MCP_OAUTH_CLIENT_CLAIM")
 

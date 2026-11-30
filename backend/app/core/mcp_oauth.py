@@ -41,6 +41,9 @@ class OAuthConfig:
   audience: str
   user_claim: str = "preferred_username"
   client_claim: str = "azp"
+  # Providers such as authentik always set `aud` to the client id. When this names a claim, the endpoint URL is
+  # checked in that claim (a string or a list) instead of in `aud`.
+  audience_claim: str = ""
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,7 @@ def load_config(settings: Any) -> Optional[OAuthConfig]:
     audience=audience,
     user_claim=settings.mcp_oauth_user_claim,
     client_claim=settings.mcp_oauth_client_claim,
+    audience_claim=(settings.mcp_oauth_audience_claim or "").strip(),
   )
 
 
@@ -94,6 +98,12 @@ def _scopes(claims: dict[str, Any]) -> frozenset[str]:
   return frozenset(s for s in items if s in KNOWN_SCOPES)
 
 
+def _as_list(value: Any) -> list[str]:
+  if isinstance(value, str):
+    return [value]
+  return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
 def _text_claim(claims: dict[str, Any], name: str, reason: str) -> str:
   value = claims.get(name)
   if not isinstance(value, str) or not value.strip():
@@ -111,14 +121,17 @@ def validate_access_token(token: str, config: OAuthConfig, resolve_key: KeyResol
     raise TokenRejected("algorithm_not_allowed")
   try:
     key = resolve_key(token)
+    own_claim = bool(config.audience_claim)
     claims = jwt.decode(
       token,
       key,
       algorithms=list(ALLOWED_ALGORITHMS),
-      audience=config.audience,
+      audience=None if own_claim else config.audience,
       issuer=config.issuer,
-      options={"require": ["exp", "iat", "iss", "aud", "sub"]},
+      options={"require": ["exp", "iat", "iss", "sub"] if own_claim else ["exp", "iat", "iss", "aud", "sub"], "verify_aud": not own_claim},
     )
+    if own_claim and config.audience not in _as_list(claims.get(config.audience_claim)):
+      raise TokenRejected("audience_mismatch")
   except jwt.ExpiredSignatureError as exc:
     raise TokenRejected("expired") from exc
   except jwt.InvalidAudienceError as exc:
