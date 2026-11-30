@@ -273,8 +273,9 @@ class TestFinalizeAndErrors:
 
   def test_format_errors(self):
     assert chat_run.format_stream_error(AIError(code="x", user_message="msg")) == "msg"
-    assert chat_run.format_stream_error(ValueError("bad cfg")) == "bad cfg"
-    assert "inesperado" in chat_run.format_stream_error(RuntimeError("boom"))
+    for err in (ValueError("bad cfg"), RuntimeError("boom")):
+      message = chat_run.format_stream_error(err)
+      assert "inesperado" in message and str(err) not in message
     assert chat_run.error_code(RuntimeError()) == "run_exception"
 
   def test_log_failure_once(self):

@@ -406,11 +406,9 @@ def format_stream_error(err: Exception) -> str:
 
     Provider errors arrive as typed `AIError`s (classified by exception type and HTTP status in the
     provider layer) and already carry a user message; nothing is inferred from message substrings.
+    Any other exception is only logged: its text can hold internals, so it never reaches the client.
     """
     if isinstance(err, AIError):
         return err.user_message
-    if isinstance(err, ValueError):
-        # Configuration problems (unknown provider, missing API key, invalid URL) carry readable text.
-        return str(err)
-    return f"Error inesperado al generar la respuesta: {err}"
+    return "Error inesperado al generar la respuesta. Revisa los registros del servidor."
 
