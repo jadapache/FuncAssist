@@ -30,6 +30,13 @@ class Principal:
   oauth_client_id: str
   scopes: frozenset[str]
   ceiling: str
+  allowed_origins: tuple[str, ...] = ()
+
+
+SCOPE_SOURCES = {
+  "knowledge:read": ("knowledge",),
+  "integrations:read": ("jira", "github", "gitlab"),
+}
 
 
 def normalize_scopes(requested: Iterable[str]) -> list[str]:
@@ -44,6 +51,13 @@ def normalize_scopes(requested: Iterable[str]) -> list[str]:
 def effective_scopes(token_scopes: Iterable[str], client_allowed: Iterable[str]) -> frozenset[str]:
   """What a token may do now: the scopes it carries, limited to what the client is currently allowed."""
   return frozenset(token_scopes) & frozenset(client_allowed) & frozenset(KNOWN_SCOPES)
+
+
+def sources_for_scopes(scopes: Iterable[str]) -> list[str]:
+  """The knowledge sources a client may search: the shared knowledge base, plus the synchronized
+  integrations only when it holds `integrations:read`."""
+  granted = set(scopes)
+  return [source for scope, sources in SCOPE_SOURCES.items() if scope in granted for source in sources]
 
 
 def normalize_ceiling(level: str) -> str:

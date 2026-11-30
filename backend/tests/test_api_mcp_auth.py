@@ -30,7 +30,8 @@ def _bearer(**over):
 class FakeAccess:
   def __init__(self, status="approved", scopes=("knowledge:read",), ceiling="internal", allow=True):
     self.client = {"id": "c1", "oauth_client_id": "claude-app", "status": status,
-                   "allowed_scopes": list(scopes), "classification_ceiling": ceiling}
+                   "allowed_scopes": list(scopes), "classification_ceiling": ceiling,
+                   "allowed_origins": ["https://claude.ai"]}
     self.allow = allow
     self.used = []
 
@@ -68,7 +69,7 @@ async def refused(header, expected, **kw):
 async def test_a_valid_token_gives_the_principal_with_the_clients_limits():
   access = FakeAccess(scopes=("knowledge:read",), ceiling="public")
   p = await call(_bearer(), access=access)
-  assert p == Principal("u1", "c1", "claude-app", frozenset({"knowledge:read"}), "public")
+  assert p == Principal("u1", "c1", "claude-app", frozenset({"knowledge:read"}), "public", ("https://claude.ai",))
   assert access.used == [("u1", "c1")]
 
 
@@ -138,6 +139,18 @@ def test_the_session_cookie_never_authenticates(monkeypatch):
   # even when the cookie holds a perfectly good token, only the header counts
   client.cookies.set("funcassist_session", _bearer().split(" ", 1)[1])
   assert client.get("/probe").status_code == 401
+
+
+def test_repeated_auth_failures_from_one_address_raise_one_alert(monkeypatch):
+  from app.core import mcp_limits
+  events = []
+  monkeypatch.setattr(auth, "log_security_event", lambda kind, **f: events.append((kind, f)))
+  monkeypatch.setattr(mcp_limits, "denials", mcp_limits.DenialAlerts(3, 100))
+  client = _app(monkeypatch)
+  for _ in range(4):
+    assert client.get("/probe", headers={"Authorization": "Bearer junk"}).status_code == 401
+  alerts = [f for kind, f in events if kind == "mcp_alert"]
+  assert len(alerts) == 1 and alerts[0]["reason"] == "repeated_auth_failures"
 
 
 def test_the_dependency_is_off_without_the_switch(monkeypatch):

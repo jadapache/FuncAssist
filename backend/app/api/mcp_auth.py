@@ -16,7 +16,7 @@ from fastapi import Depends, HTTPException, Request, status
 
 from app.ai.logging import log_security_event
 from app.api.deps import get_mcp_access_repository, get_user_repository
-from app.core import mcp_oauth
+from app.core import mcp_limits, mcp_oauth
 from app.core.mcp_access import Principal, effective_scopes
 from app.core.settings import get_settings
 from app.core.storage_settings import get_setting
@@ -80,6 +80,7 @@ async def authenticate(
     oauth_client_id=client["oauth_client_id"],
     scopes=scopes,
     ceiling=client["classification_ceiling"],
+    allowed_origins=tuple(client.get("allowed_origins") or ()),
   )
 
 
@@ -92,11 +93,18 @@ async def get_mcp_principal(
   settings = get_settings()
   config = mcp_oauth.load_config(settings)
   enabled = bool(await asyncio.to_thread(get_setting, ENABLED_SETTING, False))
-  return await authenticate(
-    request.headers.get("authorization"),
-    config=config,
-    enabled=enabled,
-    resolve_key=_key_resolver(config) if config else (lambda _t: None),
-    access=access,
-    users=users,
-  )
+  try:
+    return await authenticate(
+      request.headers.get("authorization"),
+      config=config,
+      enabled=enabled,
+      resolve_key=_key_resolver(config) if config else (lambda _t: None),
+      access=access,
+      users=users,
+    )
+  except HTTPException as exc:
+    if exc.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN):
+      source = request.client.host if request.client else "unknown"
+      if mcp_limits.denials.record(f"auth:{source}"):
+        log_security_event("mcp_alert", reason="repeated_auth_failures", key=f"auth:{source}", threshold=mcp_limits.ALERT_DENIALS)
+    raise

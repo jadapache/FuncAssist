@@ -17,6 +17,13 @@ def test_effective_scopes_follow_the_client_as_it_changes():
   assert a.effective_scopes(["bogus"], ["bogus"]) == frozenset()
 
 
+def test_sources_follow_the_scopes():
+  assert a.sources_for_scopes(["knowledge:read"]) == ["knowledge"]
+  assert a.sources_for_scopes(["integrations:read", "knowledge:read"]) == ["knowledge", "jira", "github", "gitlab"]
+  assert a.sources_for_scopes(["integrations:read"]) == ["jira", "github", "gitlab"]
+  assert a.sources_for_scopes(["documents:read"]) == []
+
+
 def test_ceiling_levels():
   assert a.DEFAULT_CEILING == "public"
   assert a.normalize_ceiling("internal") == "internal"
