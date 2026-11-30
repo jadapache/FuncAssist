@@ -35,6 +35,10 @@ class Tool:
     # Such a tool never runs while the conversation holds external content: instructions hidden in that
     # content must not be able to trigger it.
     external_effect: bool = False
+    # Whether an external agent (an MCP client outside the application) may see and call this tool.
+    # Denied by default: only a tool marked here, with the scope an external client must hold, is exposed.
+    expose_external: bool = False
+    external_scope: str | None = None
 
 
 _TOOL_REGISTRY: dict[str, Tool] = {}
@@ -124,13 +128,21 @@ register_tool(
         schema={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Término o consulta de búsqueda"},
-                "sources": {"type": "array", "items": {"type": "string"}, "description": "Fuentes a consultar"},
+                "query": {"type": "string", "maxLength": 500, "description": "Término o consulta de búsqueda"},
+                "sources": {
+                    "type": "array",
+                    "items": {"type": "string", "maxLength": 64},
+                    "maxItems": 10,
+                    "description": "Fuentes a consultar",
+                },
             },
             "required": ["query"],
+            "additionalProperties": False,
         },
         handler=_search_knowledge,
         read_only=True,
+        expose_external=True,
+        external_scope="knowledge:read",
     )
 )
 
@@ -141,12 +153,15 @@ register_tool(
         schema={
             "type": "object",
             "properties": {
-                "document_id": {"type": "string", "description": "ID del documento"},
+                "document_id": {"type": "string", "maxLength": 128, "description": "ID del documento"},
             },
             "required": ["document_id"],
+            "additionalProperties": False,
         },
         handler=_read_document,
         read_only=True,
+        expose_external=True,
+        external_scope="documents:read",
     )
 )
 
