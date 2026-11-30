@@ -915,3 +915,75 @@ class AIModelCatalogModel(Base):
     return res
 
 
+class McpClientModel(Base):
+  """An external agent application an administrator approved to connect to the MCP endpoint."""
+
+  __tablename__ = "mcp_clients"
+
+  id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+  name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+  status: Mapped[str] = mapped_column(String(16), nullable=False, default="approved")
+  allowed_scopes_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+  allowed_origins_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+  created_by: Mapped[Optional[str]] = mapped_column(
+    String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+  )
+  created_at: Mapped[Optional[datetime]] = mapped_column(
+    DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+  )
+  updated_at: Mapped[Optional[datetime]] = mapped_column(
+    DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), onupdate=func.now()
+  )
+
+  def to_dict(self) -> Dict[str, Any]:
+    return {
+      "id": self.id,
+      "name": self.name,
+      "status": self.status,
+      "allowed_scopes": _json_or(self.allowed_scopes_json, []),
+      "allowed_origins": _json_or(self.allowed_origins_json, []),
+      "created_by": self.created_by,
+      "created_at": _iso(self.created_at),
+      "updated_at": _iso(self.updated_at),
+    }
+
+
+class McpAccessTokenModel(Base):
+  """A bearer token one user created for one approved client. Only its hash is stored."""
+
+  __tablename__ = "mcp_access_tokens"
+
+  id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+  user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+  client_id: Mapped[str] = mapped_column(
+    String(36), ForeignKey("mcp_clients.id", ondelete="CASCADE"), nullable=False, index=True
+  )
+  name: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+  token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+  token_prefix: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+  scopes_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+  audience: Mapped[str] = mapped_column(Text, nullable=False)
+  expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+  revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+  last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+  created_at: Mapped[Optional[datetime]] = mapped_column(
+    DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+  )
+
+  def to_dict(self) -> Dict[str, Any]:
+    """Public view: never the hash."""
+    return {
+      "id": self.id,
+      "user_id": self.user_id,
+      "client_id": self.client_id,
+      "name": self.name,
+      "token_prefix": self.token_prefix,
+      "scopes": _json_or(self.scopes_json, []),
+      "audience": self.audience,
+      "expires_at": _iso(self.expires_at),
+      "revoked_at": _iso(self.revoked_at),
+      "last_used_at": _iso(self.last_used_at),
+      "created_at": _iso(self.created_at),
+    }
+
+
