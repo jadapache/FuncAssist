@@ -6,11 +6,17 @@ from typing import Any, Dict, List, Optional
 
 
 class IMcpAccessRepository(ABC):
-  """Contract for the clients approved to reach the MCP endpoint and the tokens users create for them."""
+  """Contract for the clients approved to reach the MCP endpoint and the users' connections to them."""
 
   @abstractmethod
   async def create_client(
-    self, name: str, allowed_scopes: List[str], allowed_origins: List[str], created_by: Optional[str]
+    self,
+    name: str,
+    oauth_client_id: str,
+    allowed_scopes: List[str],
+    allowed_origins: List[str],
+    classification_ceiling: str,
+    created_by: Optional[str],
   ) -> Dict[str, Any]:
     pass
 
@@ -19,47 +25,39 @@ class IMcpAccessRepository(ABC):
     pass
 
   @abstractmethod
+  async def find_client_by_oauth_id(self, oauth_client_id: str) -> Optional[Dict[str, Any]]:
+    pass
+
+  @abstractmethod
   async def list_clients(self) -> List[Dict[str, Any]]:
     pass
 
   @abstractmethod
   async def update_client(self, client_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Only status, name, allowed_scopes and allowed_origins can change."""
+    """Only name, status, classification_ceiling, allowed_scopes and allowed_origins can change."""
 
   @abstractmethod
   async def delete_client(self, client_id: str) -> bool:
-    """Deleting a client deletes its tokens."""
+    """Deleting a client deletes the users' connections to it."""
 
   @abstractmethod
-  async def create_token(
-    self,
-    user_id: str,
-    client_id: str,
-    name: str,
-    token_hash: str,
-    token_prefix: str,
-    scopes: List[str],
-    audience: str,
-    expires_at: datetime,
-  ) -> Dict[str, Any]:
+  async def get_grant(self, user_id: str, client_id: str) -> Optional[Dict[str, Any]]:
     pass
 
   @abstractmethod
-  async def find_token(self, token_hash: str) -> Optional[Dict[str, Any]]:
-    """The token with its client's status and allowed scopes, or None. Includes revoked and expired ones."""
+  async def record_use(self, user_id: str, client_id: str, when: datetime) -> bool:
+    """Note that the user's connection to the client was used, creating it the first time.
+
+    False when the user revoked that connection: the call must be refused."""
 
   @abstractmethod
-  async def list_tokens(self, user_id: str) -> List[Dict[str, Any]]:
-    pass
+  async def list_grants(self, user_id: str) -> List[Dict[str, Any]]:
+    """The user's connections with the client name, for the "connected applications" screen."""
 
   @abstractmethod
-  async def revoke_token(self, token_id: str, user_id: Optional[str], when: datetime) -> bool:
-    """Revoke one token; with a user, only when it is theirs. False when nothing changed."""
+  async def revoke_grant(self, user_id: str, client_id: str, when: datetime) -> bool:
+    """Cut the user's access through that client. False when there was no active connection."""
 
   @abstractmethod
-  async def revoke_client_tokens(self, client_id: str, when: datetime) -> int:
-    pass
-
-  @abstractmethod
-  async def touch_token(self, token_id: str, when: datetime) -> None:
-    pass
+  async def restore_grant(self, user_id: str, client_id: str) -> bool:
+    """Allow a revoked connection again, only on the user's explicit request."""
