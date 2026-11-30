@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.ai.templates import ensure_ai_files
+from app.api import mcp_endpoint
 from app.api.me import router as me_router
 from app.api.router import api_router
 from app.api.settings import health_router
@@ -139,6 +140,7 @@ def create_app() -> FastAPI:
   app.include_router(health_router)
   app.include_router(me_router, prefix="/v1/me", include_in_schema=False)
   app.include_router(api_router)
+  app.include_router(mcp_endpoint.router)
 
   _mount_frontend(app)
   return app
