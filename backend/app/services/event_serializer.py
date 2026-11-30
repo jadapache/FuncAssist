@@ -64,23 +64,17 @@ class AgentRunEmitter:
             RunStartedData(task_profile=task_profile, model_name=model_name, initial_prompt=prompt),
         )
 
+    def _step(self, event_type, status, step_id: str, label: str, details: Optional[str]) -> RunEventEnvelope:
+        return self.build_event(event_type, RunStepData(step_id=step_id, label=label, status=status, details=details))
+
     def step_started(self, step_id: str, label: str, details: Optional[str] = None) -> RunEventEnvelope:
-        return self.build_event(
-            AgentEventType.RUN_STEP_STARTED,
-            RunStepData(step_id=step_id, label=label, status=RunStepStatus.IN_PROGRESS, details=details),
-        )
+        return self._step(AgentEventType.RUN_STEP_STARTED, RunStepStatus.IN_PROGRESS, step_id, label, details)
 
     def step_completed(self, step_id: str, label: str, details: Optional[str] = None) -> RunEventEnvelope:
-        return self.build_event(
-            AgentEventType.RUN_STEP_COMPLETED,
-            RunStepData(step_id=step_id, label=label, status=RunStepStatus.COMPLETED, details=details),
-        )
+        return self._step(AgentEventType.RUN_STEP_COMPLETED, RunStepStatus.COMPLETED, step_id, label, details)
 
     def step_failed(self, step_id: str, label: str, details: Optional[str] = None) -> RunEventEnvelope:
-        return self.build_event(
-            AgentEventType.RUN_STEP_FAILED,
-            RunStepData(step_id=step_id, label=label, status=RunStepStatus.FAILED, details=details),
-        )
+        return self._step(AgentEventType.RUN_STEP_FAILED, RunStepStatus.FAILED, step_id, label, details)
 
     def message_delta(self, delta: str) -> RunEventEnvelope:
         return self.build_event(AgentEventType.MESSAGE_DELTA, MessageDeltaData(delta=delta))
@@ -103,9 +97,7 @@ class AgentRunEmitter:
             ArtifactUpdatedData(artifact_id=artifact_id, title=title, content=content, extension=extension),
         )
 
-    def interaction_required(
-        self, interaction_id: str, question: str, options: List[Dict[str, str]], required: bool = True
-    ) -> RunEventEnvelope:
+    def interaction_required(self, interaction_id: str, question: str, options: List[Dict[str, str]], required: bool = True) -> RunEventEnvelope:
         mapped_options = [InteractionOption(label=opt["label"], value=opt["value"]) for opt in options]
         return self.build_event(
             AgentEventType.INTERACTION_REQUIRED,
