@@ -39,6 +39,8 @@ class Tool:
     # Denied by default: only a tool marked here, with the scope an external client must hold, is exposed.
     expose_external: bool = False
     external_scope: str | None = None
+    # How sensitive the data this tool returns is: an external client sees it only if its ceiling allows it.
+    data_classification: str = "internal"
 
 
 _TOOL_REGISTRY: dict[str, Tool] = {}

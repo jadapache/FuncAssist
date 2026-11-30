@@ -7,6 +7,7 @@ from app.ai.tools import registry as reg
 from app.ai.tools.registry import Tool, ToolContext
 
 SCOPES = ["knowledge:read", "documents:read"]
+INTERNAL = "internal"
 
 
 @pytest.fixture(autouse=True)
@@ -31,16 +32,40 @@ def custom_tool():
 
 
 def test_only_marked_tools_with_scope_are_listed():
-  names = {t.name for t in ext.external_tools(SCOPES)}
+  names = {t.name for t in ext.external_tools(SCOPES, INTERNAL)}
   assert names == {"search_knowledge", "read_document"}
   assert "create_artifact" not in names
-  assert {t.name for t in ext.external_tools(["knowledge:read"])} == {"search_knowledge"}
-  assert ext.external_tools([]) == []
-  assert ext.external_tool("create_artifact", SCOPES) is None
+  assert {t.name for t in ext.external_tools(["knowledge:read"], INTERNAL)} == {"search_knowledge"}
+  assert ext.external_tools([], INTERNAL) == []
+  assert ext.external_tool("create_artifact", SCOPES, INTERNAL) is None
+
+
+def test_the_ceiling_hides_tools_that_hold_more_sensitive_data():
+  assert ext.external_tools(SCOPES, "public") == []
+  assert ext.external_tools_schema(SCOPES, "public") == []
+  assert ext.external_tool("search_knowledge", SCOPES, "public") is None
+  assert ext.external_tool("search_knowledge", SCOPES, "bogus") is None  # an unknown ceiling allows nothing
+
+
+@pytest.mark.asyncio
+async def test_a_call_above_the_ceiling_is_denied_like_a_missing_tool(_capture_audit):
+  res = await ext.call_external_tool("search_knowledge", {"query": "q"}, ToolContext(user_id="u"), SCOPES, "public", client_id="c1")
+  assert res.decision == "denied" and "no disponible" in res.text
+
+
+def test_a_public_tool_is_visible_to_a_public_client(custom_tool):
+  async def h(args, ctx):
+    return "x"
+  reg.register_tool(Tool("pub_tool", "d", {"type": "object", "properties": {}}, h, expose_external=True,
+                         external_scope="knowledge:read", data_classification="public"))
+  try:
+    assert [t.name for t in ext.external_tools(SCOPES, "public")] == ["pub_tool"]
+  finally:
+    reg._TOOL_REGISTRY.pop("pub_tool", None)
 
 
 def test_listing_schema_is_strict_and_paginated():
-  schema = {t["name"]: t for t in ext.external_tools_schema(SCOPES)}["search_knowledge"]["inputSchema"]
+  schema = {t["name"]: t for t in ext.external_tools_schema(SCOPES, INTERNAL)}["search_knowledge"]["inputSchema"]
   assert schema["additionalProperties"] is False
   assert "page" in schema["properties"] and "query" in schema["properties"]
   assert "page" not in reg.get_tool("search_knowledge").schema["properties"]  # the registry is not mutated
@@ -120,7 +145,7 @@ async def test_call_unknown_unexposed_or_out_of_scope_is_denied(custom_tool, _ca
   custom_tool("hidden_tool", h, expose=False)
   custom_tool("scoped_tool", h, scope="integrations:read")
   for name in ("nope", "create_artifact", "hidden_tool", "scoped_tool"):
-    res = await ext.call_external_tool(name, {}, ToolContext(user_id="u"), SCOPES, client_id="c1")
+    res = await ext.call_external_tool(name, {}, ToolContext(user_id="u"), SCOPES, INTERNAL, client_id="c1")
     assert res.is_error and res.decision == "denied" and "no disponible" in res.text
   kind, fields = _capture_audit[-1]
   assert kind == "external_tool_call" and fields["client"] == "c1" and fields["user"] == "u"
@@ -136,12 +161,12 @@ async def test_call_validates_before_running(custom_tool):
     return "ok"
   custom_tool("strict_tool", h, schema={"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]})
   for args in ({}, {"n": "x"}, {"n": 1, "evil": 2}, "text", None):
-    res = await ext.call_external_tool("strict_tool", args, ToolContext(), SCOPES)
+    res = await ext.call_external_tool("strict_tool", args, ToolContext(), SCOPES, INTERNAL)
     assert res.decision == "invalid", args
   assert ran == []
-  res = await ext.call_external_tool("strict_tool", {"n": 1, "page": 0}, ToolContext(), SCOPES)
+  res = await ext.call_external_tool("strict_tool", {"n": 1, "page": 0}, ToolContext(), SCOPES, INTERNAL)
   assert res.reason == "bad_page"
-  res = await ext.call_external_tool("strict_tool", {"n": 1, "page": 1}, ToolContext(), SCOPES)
+  res = await ext.call_external_tool("strict_tool", {"n": 1, "page": 1}, ToolContext(), SCOPES, INTERNAL)
   assert res.decision == "allowed" and ran == [{"n": 1}]  # `page` never reaches the handler
 
 
@@ -154,9 +179,9 @@ async def test_call_hides_exception_text_and_passes_tool_errors(custom_tool):
     return "[Error]: Query vacía"
   custom_tool("boom_tool", boom)
   custom_tool("soft_tool", soft)
-  res = await ext.call_external_tool("boom_tool", {}, ToolContext(), SCOPES)
+  res = await ext.call_external_tool("boom_tool", {}, ToolContext(), SCOPES, INTERNAL)
   assert res.decision == "error" and "secret" not in res.text
-  res = await ext.call_external_tool("soft_tool", {}, ToolContext(), SCOPES)
+  res = await ext.call_external_tool("soft_tool", {}, ToolContext(), SCOPES, INTERNAL)
   assert res.is_error and res.reason == "tool_error"
 
 
@@ -168,7 +193,7 @@ async def test_call_times_out(custom_tool, monkeypatch):
     await asyncio.sleep(1)
   custom_tool("slow_tool", slow)
   monkeypatch.setattr(ext, "TOOL_TIMEOUT_S", 0.01)
-  res = await ext.call_external_tool("slow_tool", {}, ToolContext(), SCOPES)
+  res = await ext.call_external_tool("slow_tool", {}, ToolContext(), SCOPES, INTERNAL)
   assert res.decision == "error"
 
 
@@ -176,7 +201,7 @@ async def test_call_times_out(custom_tool, monkeypatch):
 async def test_call_cannot_reach_other_users_data(monkeypatch):
   monkeypatch.setattr(reg, "chunks_from_documents", lambda ids: (_ for _ in ()).throw(AssertionError("read")))
   ctx = ToolContext(user_id="u", allowed_document_ids=["mine"])
-  res = await ext.call_external_tool("read_document", {"document_id": "someone-elses"}, ctx, SCOPES)
+  res = await ext.call_external_tool("read_document", {"document_id": "someone-elses"}, ctx, SCOPES, INTERNAL)
   assert "no disponible" in res.text  # the handler clamps ids to the context, the executor does not widen it
 
 
@@ -187,5 +212,5 @@ async def test_call_end_to_end_protects_result(monkeypatch):
     return SimpleNamespace(is_empty=False, chunks=[SimpleNamespace(id="c1", source_label="Wiki", text="Escribir a ana@example.org")])
   monkeypatch.setattr(reg, "assemble_context", fake_assemble)
   ctx = ToolContext(user_id="u", allowed_sources=["wiki"])
-  res = await ext.call_external_tool("search_knowledge", {"query": "q"}, ctx, SCOPES)
+  res = await ext.call_external_tool("search_knowledge", {"query": "q"}, ctx, SCOPES, INTERNAL)
   assert res.decision == "allowed" and "[EMAIL]" in res.text and "ana@example.org" not in res.text

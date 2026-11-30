@@ -23,6 +23,7 @@ from app.ai.dlp import is_confidential, sanitize_text
 from app.ai.injection import prepare_untrusted
 from app.ai.logging import log_security_event
 from app.ai.tools.registry import Tool, ToolContext, list_tools
+from app.core.mcp_access import level_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -61,20 +62,25 @@ class ExternalResult:
     pages: int = 1
 
 
-def external_tools(scopes: Iterable[str]) -> list[Tool]:
-    """Tools marked for external use whose scope the client holds. Everything else stays hidden."""
+def external_tools(scopes: Iterable[str], ceiling: str) -> list[Tool]:
+    """Tools marked for external use whose scope the client holds and whose data its ceiling allows.
+
+    Everything else stays hidden."""
     granted = set(scopes)
-    return [t for t in list_tools() if t.expose_external and t.external_scope in granted]
+    return [
+        t for t in list_tools()
+        if t.expose_external and t.external_scope in granted and level_allowed(ceiling, t.data_classification)
+    ]
 
 
-def external_tool(name: str, scopes: Iterable[str]) -> Tool | None:
-    return next((t for t in external_tools(scopes) if t.name == name), None)
+def external_tool(name: str, scopes: Iterable[str], ceiling: str) -> Tool | None:
+    return next((t for t in external_tools(scopes, ceiling) if t.name == name), None)
 
 
-def external_tools_schema(scopes: Iterable[str]) -> list[dict[str, Any]]:
+def external_tools_schema(scopes: Iterable[str], ceiling: str) -> list[dict[str, Any]]:
     """MCP tool listing: name, description and the strict input schema, plus the pagination argument."""
     out = []
-    for tool in external_tools(scopes):
+    for tool in external_tools(scopes, ceiling):
         schema = json.loads(json.dumps(tool.schema))
         schema.setdefault("type", "object")
         schema["properties"] = {**schema.get("properties", {}), "page": PAGE_PROPERTY}
@@ -189,16 +195,16 @@ def _audit(name: str, args: Any, ctx: ToolContext, client_id: str | None, result
 
 
 async def call_external_tool(
-    name: str, arguments: Any, ctx: ToolContext, scopes: Iterable[str], *, client_id: str | None = None
+    name: str, arguments: Any, ctx: ToolContext, scopes: Iterable[str], ceiling: str, *, client_id: str | None = None
 ) -> ExternalResult:
     """Run one tool for an external agent and return a protected, audited result. Never raises."""
-    result = await _run(name, arguments, ctx, scopes)
+    result = await _run(name, arguments, ctx, scopes, ceiling)
     _audit(name, arguments, ctx, client_id, result)
     return result
 
 
-async def _run(name: str, arguments: Any, ctx: ToolContext, scopes: Iterable[str]) -> ExternalResult:
-    tool = external_tool(name, scopes)
+async def _run(name: str, arguments: Any, ctx: ToolContext, scopes: Iterable[str], ceiling: str) -> ExternalResult:
+    tool = external_tool(name, scopes, ceiling)
     if tool is None:
         # Same answer whether the tool does not exist, is not exposed or the scope is missing.
         return ExternalResult(f"[Error]: Herramienta '{str(name)[:64]}' no disponible.", True, "denied", "not_exposed")
