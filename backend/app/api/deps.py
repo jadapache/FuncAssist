@@ -14,6 +14,7 @@ from app.db.interfaces import (
   IAITemplateRepository,
   ICorporateTemplateRepository,
   IIntegrationRepository,
+  IMcpAccessRepository,
   IMcpServerRepository,
   IOrganizationRepository,
   ISettingsRepository,
@@ -26,6 +27,7 @@ from app.db.repositories import (
   ChatRepository,
   CorporateTemplateRepository,
   IntegrationRepository,
+  McpAccessRepository,
   McpServerRepository,
   OrganizationRepository,
   PRDRepository,
@@ -72,6 +74,13 @@ def get_user_repository(
 ) -> IUserRepository:
   """Dependency provider for User Repository."""
   return UserRepository(session)
+
+
+def get_mcp_access_repository(
+  session: AsyncSession = FUNCTION_SCOPED_SESSION,
+) -> IMcpAccessRepository:
+  """Dependency provider for the approved MCP clients and the users' connections to them."""
+  return McpAccessRepository(session)
 
 
 def get_mcp_server_repository(
