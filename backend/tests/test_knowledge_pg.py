@@ -516,8 +516,11 @@ def test_status_without_configuration_has_the_default_fields(kn, monkeypatch):
 def test_status_prefers_the_configured_host_and_falls_back_to_the_connection(kn, monkeypatch):
   from types import SimpleNamespace
 
+  from urllib.parse import urlparse
+
   real = kn.get_settings()
-  cases = [({"host": "param-host", "database": "param-db"}, "param-host", "param-db"), ({"host": "", "database": ""}, "127.0.0.1", "funcassist_test")]
+  url = urlparse(real.get_knowledge_db_url())
+  cases = [({"host": "param-host", "database": "param-db"}, "param-host", "param-db"), ({"host": "", "database": ""}, url.hostname, url.path.lstrip("/"))]
   for params, host, database in cases:
     fake = SimpleNamespace(get_knowledge_db_params=lambda p=params: p, get_knowledge_db_url=real.get_knowledge_db_url)
     monkeypatch.setattr(kn, "get_settings", lambda f=fake: f)
