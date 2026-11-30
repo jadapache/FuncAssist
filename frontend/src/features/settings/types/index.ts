@@ -257,3 +257,48 @@ export type McpToolApprovalInput = {
   approved?: boolean
 }
 
+export type McpClassificationCeiling = 'public' | 'internal'
+export type McpClientStatus = 'approved' | 'disabled'
+
+export type McpExternalClient = {
+  id: string
+  name: string
+  oauth_client_id: string
+  status: McpClientStatus
+  classification_ceiling: McpClassificationCeiling
+  allowed_scopes: string[]
+  allowed_origins: string[]
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export type McpExternalStatus = {
+  enabled: boolean
+  configured: boolean
+  issuer: string | null
+  audience: string | null
+}
+
+export type McpClientCreatePayload = {
+  name: string
+  oauth_client_id: string
+  allowed_scopes: string[]
+  allowed_origins: string[]
+  classification_ceiling: McpClassificationCeiling
+}
+
+export type McpClientUpdatePayload = Partial<Omit<McpClientCreatePayload, 'oauth_client_id'>> & {
+  status?: McpClientStatus
+}
+
+export type McpConnection = {
+  id: string
+  client_id: string
+  client_name: string
+  client_status: McpClientStatus
+  classification_ceiling: McpClassificationCeiling
+  scopes: string[]
+  revoked_at: string | null
+  last_used_at: string | null
+}
+

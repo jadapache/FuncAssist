@@ -27,6 +27,7 @@ import { useToast } from '../../../context/ToastContext'
 import { ChangePasswordModal } from '../components/ChangePasswordModal'
 import { AIProviderSettings } from '../components/AIProviderSettings'
 import { IntegrationsPanel } from '../components/IntegrationsPanel'
+import { MCPExternalClientsSection } from '../components/MCPExternalClientsSection'
 import { MCPServersSection } from '../components/MCPServersSection'
 import {
   SystemConfigProgressBadge,
@@ -725,6 +726,7 @@ export const ProfilePage = () => {
             onTestServer={handleTestMcpServer}
             onSetTools={handleSetMcpTools}
           />
+          <MCPExternalClientsSection isAdmin={isAdmin} />
         </div>
       )}
 
