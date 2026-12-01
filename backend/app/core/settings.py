@@ -170,6 +170,15 @@ class Settings(BaseSettings):
 
   cors_origins_str: str = ""
 
+  # MCP endpoint for external agents (docs/SECURITY_MCP_EXTERNAL_AGENTS.md). Tokens come from an identity
+  # provider; FuncAssist only validates them. The endpoint also needs the administrator's switch.
+  mcp_oauth_issuer: str = Field(default="", validation_alias="MCP_OAUTH_ISSUER")
+  mcp_oauth_jwks_url: str = Field(default="", validation_alias="MCP_OAUTH_JWKS_URL")
+  mcp_oauth_audience: str = Field(default="", validation_alias="MCP_OAUTH_AUDIENCE")
+  mcp_oauth_audience_claim: str = Field(default="", validation_alias="MCP_OAUTH_AUDIENCE_CLAIM")
+  mcp_oauth_user_claim: str = Field(default="preferred_username", validation_alias="MCP_OAUTH_USER_CLAIM")
+  mcp_oauth_client_claim: str = Field(default="azp", validation_alias="MCP_OAUTH_CLIENT_CLAIM")
+
   # Database Connection
   database_url: str | None = None
 

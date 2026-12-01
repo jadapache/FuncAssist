@@ -1,0 +1,69 @@
+# Blueprint de authentik para el endpoint MCP de FuncAssist.
+# Se aplica solo al arrancar el worker (carpeta /blueprints/custom). Crea:
+#   - tres mapeos de alcance (knowledge:read, documents:read, integrations:read) que añaden al token el
+#     nombre de usuario y la audiencia del endpoint (authentik pone siempre `aud` = client_id, no la URL);
+#   - un proveedor OAuth2 público (PKCE, consentimiento explícito, token de acceso de 10 minutos);
+#   - la aplicación `funcassist-mcp`, cuyo emisor es <AUTHENTIK_PUBLIC_URL>/application/o/funcassist-mcp/.
+# Proveedor y aplicación usan `state: created`: se crean una vez y no se pisan los cambios hechos luego en el
+# panel de authentik (por ejemplo, nuevas URI de redirección).
+version: 1
+metadata:
+  name: FuncAssist MCP
+entries:
+  - model: authentik_providers_oauth2.scopemapping
+    id: scope-knowledge
+    identifiers:
+      managed: funcassist.org/mcp/scope-knowledge-read
+    attrs:
+      name: FuncAssist MCP - knowledge:read
+      scope_name: knowledge:read
+      description: Buscar en la base de conocimiento de FuncAssist (solo lectura).
+      expression: &claims !Format
+        - 'return {"preferred_username": request.user.username, "mcp_resource": "%s"}'
+        - !Env [AUTHENTIK_MCP_RESOURCE, ""]
+  - model: authentik_providers_oauth2.scopemapping
+    id: scope-documents
+    identifiers:
+      managed: funcassist.org/mcp/scope-documents-read
+    attrs:
+      name: FuncAssist MCP - documents:read
+      scope_name: documents:read
+      description: Leer documentos en FuncAssist (solo lectura).
+      expression: *claims
+  - model: authentik_providers_oauth2.scopemapping
+    id: scope-integrations
+    identifiers:
+      managed: funcassist.org/mcp/scope-integrations-read
+    attrs:
+      name: FuncAssist MCP - integrations:read
+      scope_name: integrations:read
+      description: Leer integraciones sincronizadas en FuncAssist (solo lectura).
+      expression: *claims
+  - model: authentik_providers_oauth2.oauth2provider
+    id: mcp-provider
+    state: created
+    identifiers:
+      name: FuncAssist MCP
+    attrs:
+      client_type: public
+      client_id: funcassist-mcp
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-explicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      access_token_validity: minutes=10
+      refresh_token_validity: days=30
+      # Solo clientes nativos por bucle local (RFC 8252). Añade aquí, en el panel, las URI https de cada agente.
+      redirect_uris:
+        - matching_mode: regex
+          url: 'http://(localhost|127\.0\.0\.1)(:[0-9]+)?/.*'
+      property_mappings:
+        - !KeyOf scope-knowledge
+        - !KeyOf scope-documents
+        - !KeyOf scope-integrations
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: funcassist-mcp
+    attrs:
+      name: FuncAssist MCP
+      provider: !KeyOf mcp-provider

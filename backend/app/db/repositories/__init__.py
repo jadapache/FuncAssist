@@ -8,6 +8,7 @@ from app.db.repositories.history_repository import (
   TestPlanRepository,
 )
 from app.db.repositories.integration_repository import IntegrationRepository
+from app.db.repositories.mcp_access_repository import McpAccessRepository
 from app.db.repositories.mcp_server_repository import McpServerRepository
 from app.db.repositories.organization_repository import OrganizationRepository
 from app.db.repositories.secret_repository import UserSecretRepository
@@ -25,6 +26,7 @@ __all__ = [
   "StandupRepository",
   "TestPlanRepository",
   "IntegrationRepository",
+  "McpAccessRepository",
   "McpServerRepository",
   "OrganizationRepository",
   "UserSecretRepository",
