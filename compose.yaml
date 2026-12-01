@@ -46,6 +46,13 @@ services:
       KNOWLEDGE_DATA_DIR: /app/knowledge_data
       APP_VERSION: ${APP_VERSION:-latest}
       APP_BUILD_ID: ${APP_BUILD_ID:-}
+      # External MCP endpoint (docs/AUTHENTIK_MCP.md). Empty keeps it off. With AUTHENTIK_PUBLIC_URL set, the
+      # issuer is the public URL and the JWKS is read over the internal network (alias of authentik-proxy).
+      MCP_OAUTH_ISSUER: ${AUTHENTIK_PUBLIC_URL:+${AUTHENTIK_PUBLIC_URL}/application/o/funcassist-mcp/}
+      MCP_OAUTH_JWKS_URL: ${AUTHENTIK_HOST:+https://${AUTHENTIK_HOST}/application/o/funcassist-mcp/jwks/}
+      # authentik always sets `aud` to the client id: the endpoint URL travels in `mcp_resource` (see the blueprint).
+      MCP_OAUTH_AUDIENCE: ${FRONTEND_URL:-https://localhost:6728}/mcp
+      MCP_OAUTH_AUDIENCE_CLAIM: mcp_resource
     volumes: [funcassist_data:/app/data, funcassist_knowledge:/app/knowledge_data, funcassist_secrets:/run/secrets/funcassist:ro]
     depends_on:
       db: { condition: service_healthy }
@@ -90,7 +97,65 @@ services:
     depends_on:
       openbao: { condition: service_healthy }
     healthcheck: { test: ["CMD-SHELL", "test -s /run/secrets/funcassist/secret_key && test -s /run/secrets/funcassist/pbkdf2_salt"], interval: 10s, timeout: 5s, retries: 10 }
+  authentik-db:
+    image: docker.io/library/postgres:16-alpine
+    restart: unless-stopped
+    profiles: [authentik]
+    environment:
+      POSTGRES_DB: authentik
+      POSTGRES_USER: authentik
+      POSTGRES_PASSWORD: ${AUTHENTIK_PG_PASS:-}
+    volumes: [authentik_db:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U authentik -d authentik"], interval: 30s, timeout: 5s, retries: 5, start_period: 20s }
+  authentik-server:
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.8.7}
+    command: server
+    restart: unless-stopped
+    profiles: [authentik]
+    shm_size: 512mb
+    # Solo se alcanza a través de authentik-proxy (TLS). Las cabeceras X-Forwarded-* se aceptan desde la red de compose.
+    expose: ["9000"]
+    environment: &authentik_env
+      AUTHENTIK_POSTGRESQL__HOST: authentik-db
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_PG_PASS:-}
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:-}
+      AUTHENTIK_WEB__BASE_URL: ${AUTHENTIK_PUBLIC_URL:-}
+      AUTHENTIK_MCP_RESOURCE: ${FRONTEND_URL:-https://localhost:6728}/mcp
+    volumes: [authentik_data:/data]
+    depends_on:
+      authentik-db: { condition: service_healthy }
+  authentik-worker:
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.8.7}
+    command: worker
+    restart: unless-stopped
+    profiles: [authentik]
+    shm_size: 512mb
+    # Sin el socket de Docker: solo hace falta para desplegar outposts automáticamente y da control del host.
+    environment: *authentik_env
+    volumes:
+      - authentik_data:/data
+      - ./docker/authentik/blueprints:/blueprints/custom:ro
+    depends_on:
+      authentik-db: { condition: service_healthy }
+  # Termina TLS para authentik con el mismo certificado de FuncAssist (SAN debe cubrir AUTHENTIK_HOST).
+  authentik-proxy:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    profiles: [authentik]
+    ports: ["${AUTHENTIK_PORT:-9443}:443"]
+    volumes:
+      - ./docker/authentik/proxy.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${TLS_CERT_DIR:-./certs}:/etc/nginx/certs:ro
+    networks:
+      default:
+        # Así el backend resuelve AUTHENTIK_HOST sin salir de la red de compose.
+        aliases: ["${AUTHENTIK_HOST:-authentik.invalid}"]
+    depends_on: [authentik-server]
 volumes:
+  authentik_db:
+  authentik_data:
   funcassist_data:
   funcassist_knowledge:
   postgres_data:

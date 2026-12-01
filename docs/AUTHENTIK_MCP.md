@@ -8,7 +8,7 @@ Contexto del diseño: [SECURITY_MCP_EXTERNAL_AGENTS.md](./SECURITY_MCP_EXTERNAL_
 
 | Archivo | Para qué |
 |---|---|
-| `compose.authentik.yaml` | authentik (servidor, worker, PostgreSQL propio) y un nginx que le pone TLS. Añade al backend las variables `MCP_OAUTH_*`. |
+| `compose.yaml` (perfil `authentik`) | authentik (servidor, worker, PostgreSQL propio) y un nginx que le pone TLS. Los servicios solo arrancan con el perfil `authentik`; el backend recibe las variables `MCP_OAUTH_*`, vacías (endpoint apagado) mientras no se define `AUTHENTIK_PUBLIC_URL`. |
 | `docker/authentik/blueprints/funcassist-mcp.yaml` | Crea el proveedor OAuth2 público `funcassist-mcp`, la aplicación y los mapeos de alcance. |
 | `docker/authentik/proxy.conf` | TLS delante de authentik con el certificado de `TLS_CERT_DIR`. |
 | `docker/nginx/server-common.conf` | Publica `/mcp` y `/.well-known/oauth-protected-resource` del backend. |
@@ -25,7 +25,7 @@ Contexto del diseño: [SECURITY_MCP_EXTERNAL_AGENTS.md](./SECURITY_MCP_EXTERNAL_
    AUTHENTIK_SECRET_KEY=<openssl rand -base64 60 | tr -d '\n'>
    FRONTEND_URL=https://funcassist.miempresa.local:6728
    ```
-3. `docker compose -f compose.yaml -f compose.authentik.yaml up -d`
+3. `docker compose --profile authentik up -d` (o `COMPOSE_PROFILES=authentik` en `.env`). Sin el perfil, `docker compose up -d` no toca authentik. Los valores de `AUTHENTIK_PG_PASS` y `AUTHENTIK_SECRET_KEY` no pueden quedar vacíos cuando se usa el perfil.
 4. Abre `AUTHENTIK_PUBLIC_URL` + `/if/flow/initial-setup/` y fija la contraseña de `akadmin`.
 5. En FuncAssist (Perfil → MCP) activa el interruptor del endpoint y registra cada cliente con su **identificador OAuth** (el `client_id` del proveedor en authentik) y su techo de clasificación.
 
