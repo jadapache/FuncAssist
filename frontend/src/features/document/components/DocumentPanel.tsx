@@ -20,6 +20,7 @@ interface DocumentPanelProps {
   adapter: UniverAdapter
   title: string
   content: string
+  templateId?: string
   isCollapsed: boolean
   onToggleCollapse: () => void
   onContentChange: (newContent: string) => void
@@ -43,6 +44,7 @@ interface DocumentPanelProps {
 export const DocumentPanel = ({
   title,
   content,
+  templateId,
   isCollapsed,
   onToggleCollapse,
   onContentChange,
@@ -95,7 +97,7 @@ export const DocumentPanel = ({
         const response = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-          body: JSON.stringify({ title, content }),
+          body: JSON.stringify({ title, content, templateId }),
         })
 
         if (!response.ok) throw new Error(`Error al exportar ${format}`)
@@ -118,7 +120,7 @@ export const DocumentPanel = ({
         toast.error('Error al exportar el documento.')
       }
     },
-    [content, title, toast],
+    [content, title, templateId, toast],
   )
 
   // Render lines with markdown-like formatting, hiding {{TAG}} lines
