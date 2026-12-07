@@ -595,6 +595,8 @@ class AgenticChatConfig:
     template_extension: str | None = "docx"
     # The user picked the template (it was not just the default one loaded for /plantilla).
     template_selected: bool = False
+    # The conversation's latest document, for follow-ups that change or regenerate it.
+    current_document: str = ""
     images: list[dict[str, str]] | None = None
     attached_docs: list[dict[str, Any]] | None = None
     user_id: str | None = None
@@ -621,6 +623,17 @@ def _active_template(cfg: AgenticChatConfig) -> str:
     if cfg.intent == "template_mutation" or (cfg.template_selected and cfg.intent in _ARTIFACT_INTENTS):
         return cfg.template_content
     return ""
+
+
+def _current_document(cfg: AgenticChatConfig) -> str:
+    """The conversation's current document, only for requests that produce a document."""
+    return cfg.current_document if cfg.intent in _ARTIFACT_INTENTS and cfg.current_document.strip() else ""
+
+
+def _current_outline(cfg: AgenticChatConfig) -> str:
+    """Headings of the current document, so a regenerated plan keeps its sections."""
+    headings = [line.strip() for line in _current_document(cfg).splitlines() if line.lstrip().startswith("#")]
+    return "ESTRUCTURA DEL DOCUMENTO ACTUAL:\n" + "\n".join(headings) + "\n\n" if headings else ""
 
 
 def _flag(name: str, default: str) -> bool:
@@ -785,7 +798,7 @@ async def _chat_budgets(cfg: AgenticChatConfig, provider: AIProvider, sys_prompt
     out_tokens = resolve_intent_max_tokens(cfg.intent)
     input_budget = await asyncio.to_thread(calculate_input_budget, getattr(provider, "id", ""), model, out_tokens)
     history_budget = min(HISTORY_MAX_TOKENS, max(HISTORY_MIN_TOKENS, input_budget // 4))
-    template_tokens = count_tokens(model, _active_template(cfg))
+    template_tokens = count_tokens(model, _active_template(cfg)) + count_tokens(model, _current_document(cfg))
     prompt_tokens = count_tokens(model, sys_prompt) + count_tokens(model, cfg.query)
     image_tokens = IMAGE_TOKEN_ESTIMATE * len(cfg.images or [])
     fixed_tokens = prompt_tokens + template_tokens + image_tokens
@@ -824,6 +837,13 @@ def _documents_message(cfg: AgenticChatConfig, context_docs_text: str) -> str:
         )
     if context_docs_text:
         sections.append(f"DOCUMENTOS Y CONTEXTO DISPONIBLE:\n{context_docs_text}")
+    current = _current_document(cfg)
+    if current:
+        sections.append(
+            "DOCUMENTO ACTUAL (versión vigente del artefacto de esta conversación; si la solicitud pide cambiarlo, "
+            "completarlo o regenerarlo, parte de él y conserva lo que no se pide cambiar):\n"
+            f"{current}"
+        )
     template = _active_template(cfg)
     if template:
         sections.append(
@@ -1116,7 +1136,7 @@ async def _plan_sections(cfg: AgenticChatConfig, prep: _ChatPrep) -> tuple[Docum
     extension = cfg.template_extension or "docx"
     plan = await plan_document(
         query=cfg.query,
-        context_summary=prep.context_docs_text,
+        context_summary=_current_outline(cfg) + prep.context_docs_text,
         template_extension=extension,
         provider=await prep.fast.get(),
         history=prep.history,

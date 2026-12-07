@@ -118,6 +118,64 @@ async def resolve_chat_history(
     return None
 
 
+def _stored_file_attachments(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Text files attached earlier in the conversation, newest first, one per file name."""
+    docs: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for message in reversed(messages):
+        if message.get("role") != "user":
+            continue
+        for att in message.get("attachments") or []:
+            if not isinstance(att, dict) or att.get("type") != "file" or not (att.get("content") or "").strip():
+                continue
+            name = str(att.get("name") or "adjunto")
+            if name not in seen:
+                seen.add(name)
+                docs.append({"filename": name, "content": att["content"]})
+    return docs
+
+
+async def resolve_attached_docs(
+    req: "AgenticPromptRequest", chat_repo: ChatRepository, user_id: str | None,
+) -> List[Dict[str, Any]]:
+    """The files of this message, or else the ones attached earlier in the conversation.
+
+    The client sends attachments only with the message they were added to; without this a later
+    "cambia la sección 3" or "regenéralo" reaches the model without the files the document came from.
+    """
+    if req.attached_docs:
+        return req.attached_docs
+    if not req.conversation_id:
+        return []
+    try:
+        stored = await chat_repo.get_session_messages(req.conversation_id, limit=0, user_id=user_id)
+    except Exception as exc:
+        logger.warning("Could not load attachments of conversation %s: %s", req.conversation_id, exc)
+        return []
+    return _stored_file_attachments(stored)
+
+
+async def resolve_current_document(
+    req: "AgenticPromptRequest", chat_repo: ChatRepository, user_id: str | None, template_content: str,
+) -> str:
+    """The conversation's latest artifact, so a follow-up edits it instead of starting over.
+
+    The stored artifact comes first; the client's `current_document` only when nothing is stored and
+    it is not just the template the client falls back to.
+    """
+    if req.conversation_id:
+        try:
+            artifacts = await chat_repo.get_session_artifacts(req.conversation_id, user_id=user_id)
+        except Exception as exc:
+            logger.warning("Could not load artifacts of conversation %s: %s", req.conversation_id, exc)
+            artifacts = []
+        latest = next((a for a in reversed(artifacts or []) if (a.get("content") or "").strip()), None)
+        if latest:
+            return str(latest["content"])
+    current = (req.current_document or "").strip()
+    return "" if not current or current == (template_content or "").strip() else current
+
+
 
 async def resolve_active_artifact_intent(
     req: "AgenticPromptRequest", chat_repo: ChatRepository, user_id: str | None,
@@ -240,6 +298,10 @@ async def prepare_chat_run(
     intent, intent_info = await _resolve_intent(req, user_id, active_intent)
     query_text = _strip_command(prompt_str)
     template_content, template_ext = await load_active_template_info(req.template_id)
+    attached_docs = await resolve_attached_docs(req, chat_repo, user_id)
+    current_document = (
+        await resolve_current_document(req, chat_repo, user_id, template_content) if intent in ARTIFACT_INTENTS else ""
+    )
     feature = req.feature or "mejoras_doc"
     document_ids = req.document_ids or []
     cfg = AgenticChatConfig(
@@ -255,7 +317,8 @@ async def prepare_chat_run(
         template_extension=template_ext,
         template_selected=bool((req.template_id or "").strip()),
         images=req.images,
-        attached_docs=req.attached_docs,
+        attached_docs=attached_docs,
+        current_document=current_document,
         user_id=user_id,
         provider=req.provider,
         model=req.model,

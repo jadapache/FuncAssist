@@ -873,3 +873,50 @@ def test_a_json_value_that_is_not_an_object_is_exported_as_text():
   for content in ("[1]", "123", '"texto"', "null"):
     assert exports._resolve_export_data(content, None, "T") == {"title": "T", "content": content, "markdown": content}
   assert exports._resolve_export_data(None, None, "T") == {"title": "T", "content": None, "markdown": None}
+
+
+class _Repo:
+  def __init__(self, messages=None, artifacts=None, fail=False):
+    self.messages, self.artifacts, self.fail = messages or [], artifacts or [], fail
+
+  async def get_session_messages(self, *a, **k):
+    if self.fail:
+      raise RuntimeError("db")
+    return self.messages
+
+  async def get_session_artifacts(self, *a, **k):
+    if self.fail:
+      raise RuntimeError("db")
+    return self.artifacts
+
+
+def _req(**kw):
+  return SimpleNamespace(**{"attached_docs": [], "conversation_id": "c1", "current_document": None, **kw})
+
+
+@pytest.mark.asyncio
+async def test_later_messages_reuse_the_files_attached_earlier():
+  messages = [
+    {"role": "user", "attachments": [{"type": "file", "name": "a.txt", "content": "viejo"},
+                                     {"type": "image", "name": "i.png", "dataUrl": "x"}]},
+    {"role": "assistant", "attachments": [{"type": "file", "name": "z", "content": "no"}]},
+    {"role": "user", "attachments": [{"type": "file", "name": "a.txt", "content": "nuevo"},
+                                     {"type": "file", "name": "b.txt", "content": "  "}]},
+    {"role": "user"},
+  ]
+  docs = await chat_run.resolve_attached_docs(_req(), _Repo(messages), "u")
+  assert docs == [{"filename": "a.txt", "content": "nuevo"}]
+  own = [{"filename": "n", "content": "c"}]
+  assert await chat_run.resolve_attached_docs(_req(attached_docs=own), _Repo(messages), "u") == own
+  assert await chat_run.resolve_attached_docs(_req(conversation_id=None), _Repo(messages), "u") == []
+  assert await chat_run.resolve_attached_docs(_req(), _Repo(fail=True), "u") == []
+
+
+@pytest.mark.asyncio
+async def test_the_current_document_is_the_latest_stored_artifact_else_the_client_one():
+  repo = _Repo(artifacts=[{"content": "v1"}, {"content": "v2"}, {"content": " "}])
+  assert await chat_run.resolve_current_document(_req(current_document="cliente"), repo, "u", "") == "v2"
+  assert await chat_run.resolve_current_document(_req(current_document="cliente"), _Repo(), "u", "") == "cliente"
+  # The client falls back to the template when there is no artifact: that is not a document yet.
+  assert await chat_run.resolve_current_document(_req(current_document=" TPL "), _Repo(fail=True), "u", "TPL") == ""
+  assert await chat_run.resolve_current_document(_req(conversation_id=None), repo, "u", "") == ""

@@ -712,6 +712,17 @@ def test_documents_message_sections():
   assert message("chat", docs="") == ""
 
 
+def test_the_current_document_reaches_document_requests_only():
+  def cfg(intent, doc="# 1. Alcance\ntexto\n## 1.1 Sub"):
+    return _cfg(intent=intent, current_document=doc)
+
+  assert "DOCUMENTO ACTUAL" in runner._documents_message(cfg("generic_report"), "")
+  assert "DOCUMENTO ACTUAL" not in runner._documents_message(cfg("chat"), "")
+  assert "DOCUMENTO ACTUAL" not in runner._documents_message(cfg("generic_plan", doc="  "), "")
+  assert runner._current_outline(cfg("generic_plan")) == "ESTRUCTURA DEL DOCUMENTO ACTUAL:\n# 1. Alcance\n## 1.1 Sub\n\n"
+  assert runner._current_outline(cfg("generic_plan", doc="sin títulos")) == ""
+
+
 @pytest.mark.asyncio
 async def test_history_scope_is_the_conversation_then_the_user(monkeypatch):
   seen = []
