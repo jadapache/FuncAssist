@@ -50,6 +50,7 @@ export const AppSidebar = ({ displayName, version }: AppSidebarProps) => {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editValue, setEditValue] = useState('')
+  const [chatFilterOpen, setChatFilterOpen] = useState(false)
 
   const profileRef = useRef<HTMLDivElement>(null)
   const location = useLocation()
@@ -87,9 +88,19 @@ export const AppSidebar = ({ displayName, version }: AppSidebarProps) => {
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
+  const MAX_VISIBLE_CHATS = 3
+  const hasMoreChats = conversations.length > MAX_VISIBLE_CHATS
   const filteredConversations = conversations.filter((c) =>
     c.name.toLowerCase().includes(searchQuery.toLowerCase()),
   )
+  const visibleConversations = chatFilterOpen
+    ? filteredConversations
+    : conversations.slice(0, MAX_VISIBLE_CHATS)
+
+  const toggleChatFilter = () => {
+    if (chatFilterOpen) setSearchQuery('')
+    setChatFilterOpen(!chatFilterOpen)
+  }
 
   const handleCreateNewChat = () => {
     createConversation('Nueva conversación')
@@ -227,33 +238,51 @@ export const AppSidebar = ({ displayName, version }: AppSidebarProps) => {
           {/* Expanded Chat Sub-tree */}
           {!isCollapsed && chatExpanded && (
             <div className="mt-2 pl-2 pr-1 space-y-2">
-              {/* Search Bar */}
-              <div className="relative">
-                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Buscar chats..."
-                  className="w-full text-xs pl-8 pr-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#002777] focus:border-blue-300 transition"
-                />
-              </div>
-
               {/* Single Recientes Header */}
-              <div className="px-1 pt-1">
+              <div className="flex items-center justify-between px-1 pt-1">
                 <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
                   Recientes
                 </p>
+                {hasMoreChats && (
+                  <button
+                    type="button"
+                    onClick={toggleChatFilter}
+                    className={`p-1 rounded-md transition cursor-pointer ${chatFilterOpen
+                        ? 'text-[#002777] bg-blue-100/80'
+                        : 'text-slate-400 hover:text-slate-700 hover:bg-slate-200/60'
+                      }`}
+                    title={chatFilterOpen ? 'Ocultar filtro' : 'Ver todos y filtrar chats'}
+                    aria-label={chatFilterOpen ? 'Ocultar filtro' : 'Ver todos y filtrar chats'}
+                    aria-expanded={chatFilterOpen}
+                  >
+                    <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></svg>
+                  </button>
+                )}
               </div>
+
+              {/* Search Bar */}
+              {chatFilterOpen && (
+                <div className="relative">
+                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    autoFocus
+                    placeholder="Buscar chats..."
+                    className="w-full text-xs pl-8 pr-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#002777] focus:border-blue-300 transition"
+                  />
+                </div>
+              )}
 
               {/* Conversations List */}
               <div className="space-y-0.5 max-h-56 overflow-y-auto scrollbar-thin">
-                {filteredConversations.length === 0 ? (
+                {visibleConversations.length === 0 ? (
                   <p className="px-2 py-3 text-[11px] text-slate-400 italic text-center">
                     {conversations.length === 0 ? 'Sin conversaciones' : 'Sin coincidencias'}
                   </p>
                 ) : (
-                  filteredConversations.map((conv) => {
+                  visibleConversations.map((conv) => {
                     const isSelected = isChatActive && conv.id === activeConversationId
                     const isEditing = editingId === conv.id
 
