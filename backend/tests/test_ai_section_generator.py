@@ -84,6 +84,19 @@ async def test_plan_document_paths():
   assert await sg.plan_document("q", "ctx", provider=prov) is None
 
 
+@pytest.mark.asyncio
+async def test_plan_document_follows_the_corporate_template():
+  prov = _Prov([PLAN_JSON])
+  await sg.plan_document("q", "ctx", provider=prov, template_content="1. Objeto\n2. Alcance")
+  system, *_, user = prov.calls[0][0]
+  assert "PLANTILLA CORPORATIVA" in system.content
+  assert "1. Objeto\n2. Alcance" in user.content
+
+  prov = _Prov([PLAN_JSON])
+  await sg.plan_document("q", "ctx", provider=prov, template_content="  ")
+  assert all("PLANTILLA CORPORATIVA" not in m.content for m in prov.calls[0][0])
+
+
 def test_section_user_message_with_images():
   sec = sg.PlanSection("S", "i")
   assert isinstance(sg._section_user_message(sec, None).content, str)

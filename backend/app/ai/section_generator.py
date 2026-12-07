@@ -17,6 +17,7 @@ from app.ai.providers.base import AIMessage, AIProvider
 logger = logging.getLogger(__name__)
 
 PLAN_HISTORY_MESSAGES = 6
+PLAN_TEMPLATE_CHARS = 8000  # enough for a template's headings and fields, bounded for the fast model
 SECTION_ATTEMPTS = 2
 
 
@@ -103,8 +104,11 @@ async def plan_document(
     provider: AIProvider | None = None,
     history: list[AIMessage] | None = None,
     usage_sink: dict[str, Any] | None = None,
+    template_content: str | None = None,
 ) -> DocumentPlan | None:
     """Create a structured section plan using the fast model tier.
+
+    `template_content`, when given, is the corporate template whose sections the plan must follow.
 
     `history` (already pruned, alternating, ending on an assistant turn) lets follow-ups such as
     "regenera el documento" be planned against what was produced before.
@@ -127,7 +131,17 @@ async def plan_document(
         "}\n"
     )
 
+    if template_content and template_content.strip():
+        # The corporate template fixes the document's structure: the plan follows it, not the model's own idea.
+        planning_prompt += (
+            "\nSe adjunta una PLANTILLA CORPORATIVA. Las secciones del plan DEBEN ser exactamente las de la plantilla, "
+            "con sus mismos títulos y numeración y en el mismo orden; no agregues, renombres ni omitas secciones. "
+            "En \"instructions\" indica qué contenido de la solicitud va en cada sección y que se conserve el "
+            "formato de la plantilla (tablas, campos y encabezados).\n"
+        )
     user_msg = f"SOLICITUD: {query}\nCONTEXTO:\n{context_summary[:3000]}"
+    if template_content and template_content.strip():
+        user_msg += f"\n\nPLANTILLA CORPORATIVA:\n{template_content[:PLAN_TEMPLATE_CHARS]}"
     recent = list(history or [])[-PLAN_HISTORY_MESSAGES:]
     while recent and recent[0].role != "user":
         recent = recent[1:]
