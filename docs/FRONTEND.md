@@ -40,10 +40,7 @@ frontend/src/
 │   │   ├── Input.tsx
 │   │   └── Badge.tsx
 │   ├── document_workspace/
-│   │   ├── DocumentChatBar.tsx
-│   │   ├── UniverContainer.tsx # Univer editor wrapper
-│   │   ├── DocumentInspectorModal.tsx
-│   │   └── UniverPoCView.tsx
+│   │   └── UniverContainer.tsx # Univer editor wrapper
 │   ├── workspace/
 │   │   ├── AgenticDocumentWorkspace.tsx  # 📍 Centro de la app (Mejoras)
 │   │   ├── ArtifactsStudio.tsx           # Panel de artefactos
