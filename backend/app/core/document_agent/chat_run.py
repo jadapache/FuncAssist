@@ -58,9 +58,11 @@ async def load_active_template_info(template_id: str | None = None) -> tuple[str
         from app.core.template_storage import list_templates, get_template_detail
 
         if template_id:
+            # The user chose this template: never swap it for another one behind their back.
             found = _content_and_extension(await get_template_detail(template_id))
-            if found:
-                return found
+            if not found:
+                logger.warning("Selected template %s has no extractable text; generating without it", template_id)
+            return found or ("", "docx")
 
         templates = await list_templates()
         candidates = [
@@ -251,6 +253,7 @@ async def prepare_chat_run(
         conversation_id=req.conversation_id,
         template_content=template_content,
         template_extension=template_ext,
+        template_selected=bool((req.template_id or "").strip()),
         images=req.images,
         attached_docs=req.attached_docs,
         user_id=user_id,

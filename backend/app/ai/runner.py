@@ -593,6 +593,8 @@ class AgenticChatConfig:
     conversation_id: str | None = None
     template_content: str | None = None
     template_extension: str | None = "docx"
+    # The user picked the template (it was not just the default one loaded for /plantilla).
+    template_selected: bool = False
     images: list[dict[str, str]] | None = None
     attached_docs: list[dict[str, Any]] | None = None
     user_id: str | None = None
@@ -609,6 +611,16 @@ DOCS_MIN_TOKENS = 1_000
 IMAGE_TOKEN_ESTIMATE = 1_200  # rough per-image cost on vision models
 
 _ARTIFACT_INTENTS = frozenset({"generic_plan", "generic_report", "template_mutation"})
+
+
+def _active_template(cfg: AgenticChatConfig) -> str:
+    """The corporate template the document must follow: always for template_mutation, and for a plan or
+    report too when the user selected the template; empty when none applies."""
+    if not (cfg.template_content or "").strip():
+        return ""
+    if cfg.intent == "template_mutation" or (cfg.template_selected and cfg.intent in _ARTIFACT_INTENTS):
+        return cfg.template_content
+    return ""
 
 
 def _flag(name: str, default: str) -> bool:
@@ -773,7 +785,7 @@ async def _chat_budgets(cfg: AgenticChatConfig, provider: AIProvider, sys_prompt
     out_tokens = resolve_intent_max_tokens(cfg.intent)
     input_budget = await asyncio.to_thread(calculate_input_budget, getattr(provider, "id", ""), model, out_tokens)
     history_budget = min(HISTORY_MAX_TOKENS, max(HISTORY_MIN_TOKENS, input_budget // 4))
-    template_tokens = count_tokens(model, cfg.template_content or "") if cfg.intent == "template_mutation" else 0
+    template_tokens = count_tokens(model, _active_template(cfg))
     prompt_tokens = count_tokens(model, sys_prompt) + count_tokens(model, cfg.query)
     image_tokens = IMAGE_TOKEN_ESTIMATE * len(cfg.images or [])
     fixed_tokens = prompt_tokens + template_tokens + image_tokens
@@ -812,8 +824,12 @@ def _documents_message(cfg: AgenticChatConfig, context_docs_text: str) -> str:
         )
     if context_docs_text:
         sections.append(f"DOCUMENTOS Y CONTEXTO DISPONIBLE:\n{context_docs_text}")
-    if cfg.template_content and cfg.intent == "template_mutation":
-        sections.append(f"PLANTILLA CORPORATIVA:\n{cfg.template_content}")
+    template = _active_template(cfg)
+    if template:
+        sections.append(
+            "PLANTILLA CORPORATIVA (el documento DEBE seguir su estructura, títulos, numeración y formato):\n"
+            f"{template}"
+        )
     return "\n\n".join(sections)
 
 
@@ -1105,6 +1121,7 @@ async def _plan_sections(cfg: AgenticChatConfig, prep: _ChatPrep) -> tuple[Docum
         provider=await prep.fast.get(),
         history=prep.history,
         usage_sink=plan_usage,
+        template_content=_active_template(cfg) or None,
     )
     if plan and plan.sections:
         return plan, plan_usage

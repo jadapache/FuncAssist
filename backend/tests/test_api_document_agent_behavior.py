@@ -171,8 +171,15 @@ async def test_the_selected_template_is_used_first(storage):
 async def test_without_a_usable_selection_the_templates_of_the_default_modules_come_first(storage):
   storage["templates"] = [{"id": "a", "module": "ventas"}, {"id": "b", "module": None}, {"id": "c", "module": "Requerimientos"}]
   storage["details"] = {"a": {"content": "A"}, "b": {"content": "B"}, "c": {"content": "C", "filename": "c.docx"}}
-  assert await chat_run.load_active_template_info("missing") == ("C", "docx")
   assert await chat_run.load_active_template_info(None) == ("C", "docx")
+
+
+@pytest.mark.asyncio
+async def test_a_selected_template_without_text_is_never_swapped_for_another(storage):
+  storage["templates"] = [{"id": "c", "module": "Requerimientos"}]
+  storage["details"] = {"c": {"content": "C"}, "vacia": {"content": "  "}}
+  assert await chat_run.load_active_template_info("missing") == ("", "docx")
+  assert await chat_run.load_active_template_info("vacia") == ("", "docx")
 
 
 @pytest.mark.asyncio

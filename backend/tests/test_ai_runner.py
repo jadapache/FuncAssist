@@ -389,7 +389,7 @@ async def test_prepare_chat_full_context(chat):
   prep = await runner._prepare_chat(cfg)
   assert prep.used_sources == ["knowledge", "uploads", "chat_attachments"]
   docs = prep.messages[1].content
-  assert "Formato XLSX" in docs and "PLANTILLA CORPORATIVA:\nTPL" in docs and "ATT" in docs and "up" in docs
+  assert "Formato XLSX" in docs and "PLANTILLA CORPORATIVA" in docs and "\nTPL" in docs and "ATT" in docs and "up" in docs
   assert prep.messages[-1].role == "user" and isinstance(prep.messages[-1].content, list)
   assert chat.pruned and chat.pruned[0]["store"].cid == "conv" and chat.pruned[0]["fast_provider"] is chat.fast
   assert cfg.run_info["provider"] == "fake" and cfg.run_info["stage"] == "history"
@@ -697,10 +697,15 @@ async def _async(value):
 
 
 def test_documents_message_sections():
-  def message(intent, template="TPL", docs="DOCS"):
-    return runner._documents_message(_cfg(intent=intent, template_content=template, template_extension="pdf"), docs)
+  def message(intent, template="TPL", docs="DOCS", selected=False):
+    cfg = _cfg(intent=intent, template_content=template, template_extension="pdf", template_selected=selected)
+    return runner._documents_message(cfg, docs)
 
-  assert "PLANTILLA CORPORATIVA:\nTPL" in message("template_mutation")
+  assert "PLANTILLA CORPORATIVA" in message("template_mutation") and "\nTPL" in message("template_mutation")
+  # A plan or report follows the template only when the user selected it (not the default one).
+  assert "PLANTILLA" not in message("generic_plan")
+  assert "TPL" in message("generic_plan", selected=True) and "TPL" in message("generic_report", selected=True)
+  assert "PLANTILLA" not in message("chat", selected=True)
   assert "PLANTILLA" not in message("chat")
   assert "PLANTILLA" not in message("template_mutation", template=None)
   assert "Formato PDF" in message("generic_plan") and "Formato" not in message("chat")
