@@ -38,7 +38,7 @@ export const InlineArtifactCard = ({
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({ title, content }),
+        body: JSON.stringify({ title, content, templateId: artifact.templateId }),
       })
 
       if (!response.ok) throw new Error(`Error al exportar .${extension}`)

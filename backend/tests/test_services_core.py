@@ -333,3 +333,49 @@ def test_ai_model_catalog():
   assert m.task_type == "chat_writing" and m.is_free is False and m.badge is None
   cat = ModelCatalogResponse(updated_at="now", source="live", providers=["p"], models=[m])
   assert cat.models[0].id == "p/m" and cat.error is None
+
+
+MARKDOWN = "# Alcance\nTexto con **negrita**.\n- uno\n1. paso\n| A | B |\n|---|---|\n| 1 | 2 |"
+
+
+def _saved(doc):
+  buf = io.BytesIO()
+  doc.save(buf)
+  return buf.getvalue()
+
+
+def test_docx_renderer_writes_markdown_at_the_content_placeholder_with_template_styles():
+  doc = Document()
+  doc.add_paragraph("Portada {{title}}")
+  doc.add_paragraph("{{content}}")
+  doc.add_paragraph("Firma")
+  out = Document(io.BytesIO(DocxTemplateRenderer.render(_saved(doc), {"title": "T", "content": MARKDOWN, "markdown": MARKDOWN})))
+  paras = [(p.style.name, p.text) for p in out.paragraphs]
+  assert paras[0] == ("Normal", "Portada T")
+  assert paras[1] == ("Heading 1", "Alcance")
+  assert paras[2][1] == "Texto con negrita." and any(r.bold for r in out.paragraphs[2].runs)
+  assert paras[3] == ("List Bullet", "uno") and paras[4] == ("List Number", "paso")
+  assert paras[-1] == ("Normal", "Firma")
+  assert "{{content}}" not in "".join(t for _, t in paras)
+  assert out.tables[0].cell(1, 1).text == "2"
+  # The table sits between the list and the signature, where the placeholder was.
+  body = list(out.element.body.iterchildren())
+  assert body.index(out.tables[0]._tbl) < body.index(out.paragraphs[-1]._p)
+
+
+def test_docx_renderer_replaces_the_sample_sections_of_a_template_without_placeholders():
+  doc = Document()
+  doc.add_paragraph("LOGO EMPRESA")
+  doc.add_heading("1. Sección de ejemplo", level=1)
+  doc.add_paragraph("Texto de ejemplo")
+  out = Document(io.BytesIO(DocxTemplateRenderer.render(_saved(doc), {"title": "T", "markdown": "# Real\nHecho"})))
+  assert [p.text for p in out.paragraphs] == ["LOGO EMPRESA", "Real", "Hecho"]
+  assert out.sections  # page setup kept
+
+
+def test_docx_renderer_appends_markdown_after_filled_fields():
+  doc = Document()
+  doc.add_paragraph("Proyecto {{title}}")
+  doc.add_heading("Encabezado fijo", level=1)
+  out = Document(io.BytesIO(DocxTemplateRenderer.render(_saved(doc), {"title": "T", "markdown": "Cuerpo"})))
+  assert [p.text for p in out.paragraphs] == ["Proyecto T", "Encabezado fijo", "Cuerpo"]

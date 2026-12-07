@@ -9,6 +9,8 @@ from docx import Document
 from docx.text.paragraph import Paragraph
 from docx.table import Table
 
+from .markdown_body import CONTENT_KEYS, write_markdown_body
+
 
 class DocxTemplateRenderer:
     """Renders structured artifact data into DOCX templates preserving document styling."""
@@ -16,15 +18,29 @@ class DocxTemplateRenderer:
     @classmethod
     def render(cls, template_source: Union[str, bytes, io.BytesIO], data: Dict[str, Any]) -> bytes:
         doc = cls._load_document(template_source)
-        flattened_data = cls._flatten_dict(data)
+        markdown = next((data[k] for k in CONTENT_KEYS if isinstance(data.get(k), str) and data[k].strip()), "")
+        # Markdown content goes in as formatted paragraphs, not as raw text pasted into one run.
+        fields = {k: v for k, v in data.items() if not (markdown and k in CONTENT_KEYS)}
+        flattened_data = cls._flatten_dict(fields)
+        had_placeholders = cls._has_placeholders(doc)
 
         cls._process_paragraphs(doc.paragraphs, flattened_data)
         cls._process_tables(doc.tables, flattened_data)
         cls._process_sections(doc.sections, flattened_data)
+        if markdown:
+            write_markdown_body(doc, markdown, had_placeholders)
 
         output = io.BytesIO()
         doc.save(output)
         return output.getvalue()
+
+    @staticmethod
+    def _has_placeholders(doc: Document) -> bool:
+        """Whether the body or its tables hold any {{field}} placeholder (other than {{content}}/{{markdown}})."""
+        texts = [p.text for p in doc.paragraphs]
+        texts += [cell.text for table in doc.tables for row in table.rows for cell in row.cells]
+        content_marks = {f"{{{{{key}}}}}" for key in CONTENT_KEYS}
+        return any("{{" in t and t.strip() not in content_marks for t in texts)
 
     @staticmethod
     def _load_document(source: Union[str, bytes, io.BytesIO]) -> Document:

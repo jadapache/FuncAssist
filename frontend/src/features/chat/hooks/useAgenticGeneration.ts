@@ -402,6 +402,7 @@ export function useAgenticGeneration(opts: UseAgenticGenerationOptions): Generat
                   content: item.content,
                   createdAt: existing?.createdAt || nowFormatted,
                   updatedAt: 'Generando...',
+                  templateId: templateId || existing?.templateId || undefined,
                 }
               })
 
@@ -518,6 +519,7 @@ export function useAgenticGeneration(opts: UseAgenticGenerationOptions): Generat
             content: extracted.content,
             createdAt: nowFormatted,
             updatedAt: 'Hace un momento',
+            templateId: templateId || undefined,
           }))
 
           updatedArtifacts = [...convArtifacts, ...newCreatedItems]
@@ -540,6 +542,7 @@ export function useAgenticGeneration(opts: UseAgenticGenerationOptions): Generat
                   content: newContent,
                   subtitle: generateArtifactSubtitle(newContent),
                   updatedAt: 'Hace un momento',
+                  templateId: templateId || a.templateId,
                 }
               : a,
           )
@@ -563,6 +566,7 @@ export function useAgenticGeneration(opts: UseAgenticGenerationOptions): Generat
             content: newContent,
             createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             updatedAt: 'Hace un momento',
+            templateId: templateId || undefined,
           }
           updatedArtifacts = [newArtifact]
           targetArtifactId = newArtId
