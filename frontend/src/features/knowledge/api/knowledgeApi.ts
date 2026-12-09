@@ -76,6 +76,13 @@ export const knowledgeApi = {
       headers: { ...getAuthHeaders() },
     }).then((r) => handleResponse<{ ok: boolean }>(r)),
 
+  /** Index the stored file again in the background (author or admin only). */
+  reindexDocument: (id: string) =>
+    fetch(`${API_BASE}/api/knowledge/documents/${encodeURIComponent(id)}/reindex`, {
+      method: 'POST',
+      headers: { ...getAuthHeaders() },
+    }).then((r) => handleResponse<{ document: KnowledgeDocument }>(r)),
+
   retrieve: (query: string, sources: string[]) =>
     fetch(`${API_BASE}/api/knowledge/retrieve`, {
       method: 'POST',

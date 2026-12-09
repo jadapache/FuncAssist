@@ -44,7 +44,6 @@ export const ProjectsAdminPanel = () => {
 
   const loadMembers = useCallback(
     async (projectId: string) => {
-      if (!projectId) return setMembers([])
       try {
         setMembers((await projectsApi.listMembers(projectId)).members || [])
       } catch (err) {
@@ -59,7 +58,7 @@ export const ProjectsAdminPanel = () => {
   }, [load])
 
   useEffect(() => {
-    void loadMembers(selectedId)
+    if (selectedId) void loadMembers(selectedId)
   }, [selectedId, loadMembers])
 
   const userName = useMemo(() => new Map(users.map((u) => [u.id, u.full_name || u.username || u.id])), [users])
@@ -72,6 +71,7 @@ export const ProjectsAdminPanel = () => {
       setNewKey('')
       setNewName('')
       await load()
+      setMembers([])
       setSelectedId(project.id)
       toast.success(`Proyecto ${project.key} creado.`)
     } catch (err) {
@@ -175,7 +175,10 @@ export const ProjectsAdminPanel = () => {
             <li key={p.id}>
               <button
                 type="button"
-                onClick={() => setSelectedId(p.id)}
+                onClick={() => {
+                  if (p.id !== selectedId) setMembers([])
+                  setSelectedId(p.id)
+                }}
                 aria-pressed={p.id === selectedId}
                 className={`w-full rounded-xl border px-3 py-2 text-left text-xs transition ${
                   p.id === selectedId ? 'border-[#002777] bg-blue-50' : 'border-slate-200 hover:bg-slate-50'

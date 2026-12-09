@@ -319,6 +319,31 @@ class TestKnowledgeAPI:
     assert self.c.delete("/api/knowledge/documents/secret").status_code == 404
     assert self._as({"id": "u-admin", "role": "admin"}).delete("/api/knowledge/documents/secret").status_code == 200
 
+  def test_large_uploads_are_indexed_after_the_response(self, monkeypatch):
+    calls = []
+    monkeypatch.setattr(knowledge, "INLINE_INDEX_MAX_BYTES", 10)
+    monkeypatch.setattr(knowledge, "register_document", lambda **kw: calls.append(("register", kw["filename"])) or {"id": "big", "duplicate": False, "index_status": "pending"})
+    monkeypatch.setattr(knowledge, "index_document", lambda doc_id: calls.append(("index", doc_id)))
+    r = self.c.post("/api/knowledge/documents", files={"file": ("big.txt", b"x" * 11)})
+    assert r.json()["document"]["index_status"] == "pending"
+    assert calls == [("register", "big.txt"), ("index", "big")]
+
+  def test_a_failing_background_index_does_not_break_the_upload(self, monkeypatch):
+    monkeypatch.setattr(knowledge, "INLINE_INDEX_MAX_BYTES", 0)
+    monkeypatch.setattr(knowledge, "register_document", lambda **kw: {"id": "big", "duplicate": False})
+    monkeypatch.setattr(knowledge, "index_document", lambda doc_id: (_ for _ in ()).throw(ValueError("vacío")))
+    assert self.c.post("/api/knowledge/documents", files={"file": ("big.txt", b"x")}).status_code == 200
+
+  def test_reindex_follows_the_delete_rule(self, monkeypatch):
+    queued = []
+    monkeypatch.setattr(knowledge, "index_document", queued.append)
+    assert self.c.post("/api/knowledge/documents/k1/reindex").json()["document"]["index_status"] == "pending"
+    assert queued == ["k1"]
+    other = self._as({"id": "u-other", "role": "user"})
+    assert other.post("/api/knowledge/documents/k1/reindex").status_code == 403
+    assert self.c.post("/api/knowledge/documents/secret/reindex").status_code == 404
+    assert self.c.post("/api/knowledge/documents/zz/reindex").status_code == 404
+
   def test_upload_only_to_general_or_own_projects(self):
     ok = self.c.post("/api/knowledge/documents", files={"file": ("a.md", b"x")}, data={"project_id": "p-mine"})
     assert ok.status_code == 200

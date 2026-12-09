@@ -68,14 +68,14 @@ class FakePGCursor:
       return
 
     if "INSERT INTO documents" in q:
-      doc_id, fn, stored_as, tags, chunk_count, char_count, up_at, by, checksum, version, model, dim, project = p
+      doc_id, fn, stored_as, tags, chunk_count, char_count, up_at, by, checksum, version, project, status = p
       self.storage["documents"][doc_id] = {
         "project_id": project,
         "created_by": by,
         "checksum": checksum,
         "version": version,
-        "embedding_model": model,
-        "embedding_dimension": dim,
+        "index_status": status,
+        "index_error": None,
         "id": doc_id,
         "filename": fn,
         "stored_as": stored_as,
@@ -88,9 +88,11 @@ class FakePGCursor:
       return
 
     if "INSERT INTO chunks" in q:
-      chunk_id, doc_id, fn, tags, idx, text, emb, up_at, project = p
+      chunk_id, doc_id, fn, tags, idx, text, emb, up_at, project, page, section = p
       self.storage["chunks"].append({
         "project_id": project,
+        "page": page,
+        "section": section,
         "chunk_id": chunk_id,
         "document_id": doc_id,
         "filename": fn,
@@ -100,6 +102,21 @@ class FakePGCursor:
         "embedding": emb,
         "uploaded_at": up_at,
       })
+      self._last_result = []
+      return
+
+    if q.startswith("UPDATE documents SET index_status"):
+      status, error, doc_id = p
+      self.storage["documents"][doc_id].update(index_status=status, index_error=error)
+      self._last_result = []
+      return
+
+    if q.startswith("UPDATE documents SET tags"):
+      tags, chunk_count, char_count, model, dim, doc_id = p
+      self.storage["documents"][doc_id].update(
+        tags=tags, chunk_count=chunk_count, char_count=char_count, index_status="indexed",
+        index_error=None, embedding_model=model, embedding_dimension=dim,
+      )
       self._last_result = []
       return
 
@@ -462,3 +479,74 @@ def test_duplicates_and_versions_are_counted_per_project(mock_postgres_db):
   # Same bytes in another project is a new document: a duplicate answer would leak the other one.
   assert in_project["duplicate"] is False and in_project["id"] != general["id"]
   assert (general["version"], in_project["version"]) == (1, 1)
+
+
+# --- segments, indexing status and reindexing ------------------------------------------
+
+
+def _docx_bytes():
+  from io import BytesIO
+  from docx import Document
+
+  doc = Document()
+  doc.add_paragraph("Introducción sin título")
+  doc.add_heading("Alcance", level=1)
+  doc.add_paragraph("El sistema cubre admisiones.")
+  doc.add_heading("Riesgos", level=2)
+  doc.add_paragraph("Migración de datos legados.")
+  out = BytesIO()
+  doc.save(out)
+  return out.getvalue()
+
+
+def test_docx_and_markdown_keep_their_sections():
+  from app.context.knowledge import extract_segments
+
+  docx = extract_segments("a.docx", _docx_bytes())
+  assert [meta.get("section") for _, meta in docx] == [None, "Alcance", "Riesgos"]
+  assert "admisiones" in docx[1][0]
+  md = extract_segments("a.md", "intro\n# Uno\ntexto uno\n## Dos ##\ntexto dos".encode())
+  assert [(meta.get("section"), text.splitlines()[-1]) for text, meta in md] == [
+    (None, "intro"), ("Uno", "texto uno"), ("Dos", "texto dos"),
+  ]
+  assert extract_segments("a.txt", b"plano") == [("plano", {})]
+
+
+def test_pdf_pages_become_chunk_pages(monkeypatch, mock_postgres_db):
+  from app.context import knowledge
+  from app.context.retrieval import search_knowledge
+
+  monkeypatch.setattr(knowledge, "_pdf_segments", lambda raw: [("página uno", {"page": 1}), ("", {"page": 2}), ("hallazgo clave", {"page": 3})])
+  ingest_document(filename="informe.pdf", raw=b"%PDF fake")
+  [chunk] = search_knowledge("hallazgo")
+  assert chunk.metadata["page"] == 3 and chunk.title == "informe.pdf · p. 3"
+  assert chunk.to_citation().page == 3
+
+
+def test_a_failed_index_is_recorded_and_can_be_retried(monkeypatch, mock_postgres_db):
+  from app.context import knowledge
+
+  entry = knowledge.register_document(filename="vacío.txt", raw=b"   ")
+  assert entry["index_status"] == "pending" and entry["chunk_count"] == 0
+  with pytest.raises(ValueError):
+    knowledge.index_document(entry["id"])
+  failed = knowledge.get_document(entry["id"])
+  assert failed["index_status"] == "failed" and "No extractable text" in failed["index_error"]
+
+  knowledge._stored_path(entry["stored_as"]).write_bytes(b"ahora con texto")
+  indexed = knowledge.index_document(entry["id"])
+  assert indexed["index_status"] == "indexed" and indexed["index_error"] is None and indexed["chunk_count"] == 1
+
+
+def test_reindexing_replaces_the_chunks(mock_postgres_db):
+  from app.context import knowledge
+
+  doc = ingest_document(filename="a.txt", raw=b"texto original")
+  knowledge.index_document(doc["id"])
+  assert [c["document_id"] for c in mock_postgres_db["chunks"]] == [doc["id"]]
+
+
+def test_ingest_without_text_keeps_nothing(mock_postgres_db):
+  with pytest.raises(ValueError):
+    ingest_document(filename="vacío.txt", raw=b"  ")
+  assert mock_postgres_db["documents"] == {} and mock_postgres_db["chunks"] == []

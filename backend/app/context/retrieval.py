@@ -65,14 +65,25 @@ def _to_chunk(item: dict[str, Any], score: float | None) -> ContextChunk:
     id=str(item.get("id")),
     source_type=SourceType.KNOWLEDGE,
     source_label=filename,
-    title=f"{filename}#chunk-{item.get('index', 0)}",
+    title=_location_title(filename, item),
     text=str(item.get("text") or ""),
     metadata={
       "document_id": item.get("document_id"),
       "chunk_index": item.get("index", 0),
       "project_id": item.get("project_id"),
+      "page": item.get("page"),
+      "section": item.get("section"),
       "tags": item.get("tags") or [],
       "uploaded_at": item.get("uploaded_at"),
     },
     score=score,
   )
+
+
+def _location_title(filename: str, item: dict[str, Any]) -> str:
+  """`spec.pdf · p. 4`, `spec.docx · Alcance`, or `spec.txt#chunk-2` when the location is unknown."""
+  if item.get("page"):
+    return f"{filename} · p. {item['page']}"
+  if item.get("section"):
+    return f"{filename} · {item['section']}"
+  return f"{filename}#chunk-{item.get('index', 0)}"

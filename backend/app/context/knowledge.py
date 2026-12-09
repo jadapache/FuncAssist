@@ -224,6 +224,7 @@ _TRACEABILITY_COLUMNS = (
   "embedding_dimension INTEGER",
   "index_status TEXT NOT NULL DEFAULT 'indexed'",
   "project_id VARCHAR(36)",
+  "index_error TEXT",
 )
 
 
@@ -234,6 +235,8 @@ def _init_traceability_columns(conn) -> None:
       cur.execute(f"ALTER TABLE documents ADD COLUMN IF NOT EXISTS {column};")
     # Chunks repeat their document's project so searches filter without a join. NULL = general.
     cur.execute("ALTER TABLE chunks ADD COLUMN IF NOT EXISTS project_id VARCHAR(36);")
+    cur.execute("ALTER TABLE chunks ADD COLUMN IF NOT EXISTS page INTEGER;")
+    cur.execute("ALTER TABLE chunks ADD COLUMN IF NOT EXISTS section TEXT;")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_chunks_project ON chunks(project_id);")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project_id);")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_documents_checksum ON documents(checksum);")
@@ -402,51 +405,127 @@ def chunk_text(text: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def ingest_document(
+# --- Segments: text with where it came from (page, section), for citations -------------------
+
+_HEADING_STYLES = ("heading", "título", "titulo", "title")
+_MD_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
+
+
+def extract_segments(filename: str, raw: bytes) -> list[tuple[str, dict[str, Any]]]:
+  """The document's text in pieces that keep their location: one per PDF page, one per DOCX or
+  Markdown section (under its heading). Other formats are a single segment without location."""
+  lower = filename.lower()
+  if lower.endswith(".pdf"):
+    return _pdf_segments(raw)
+  if lower.endswith(".docx"):
+    return _docx_segments(raw)
+  if lower.endswith((".md", ".markdown")):
+    return _markdown_segments(_decode_text(raw))
+  return [(extract_text(filename, raw), {})]
+
+
+def _pdf_segments(raw: bytes) -> list[tuple[str, dict[str, Any]]]:
+  try:
+    from io import BytesIO
+    from pypdf import PdfReader
+
+    pages = PdfReader(BytesIO(raw)).pages
+    return [(page.extract_text() or "", {"page": number}) for number, page in enumerate(pages, start=1)]
+  except Exception as exc:
+    raise ValueError(f"Failed to read PDF: {exc}") from exc
+
+
+def _sections(lines: list[tuple[str, str | None]]) -> list[tuple[str, dict[str, Any]]]:
+  """Group (text, heading-or-None) lines: a heading opens a section that holds the lines after it."""
+  segments: list[tuple[str, dict[str, Any]]] = []
+  heading: str | None = None
+  body: list[str] = []
+
+  def close() -> None:
+    if body or heading:
+      text = "\n".join(([heading] if heading else []) + body)
+      segments.append((text, {"section": heading} if heading else {}))
+
+  for text, new_heading in lines:
+    if new_heading:
+      close()
+      heading, body = new_heading, []
+    elif text:
+      body.append(text)
+  close()
+  return segments
+
+
+def _docx_segments(raw: bytes) -> list[tuple[str, dict[str, Any]]]:
+  try:
+    from io import BytesIO
+    from docx import Document
+
+    document = Document(BytesIO(raw))
+  except Exception as exc:
+    raise ValueError(f"Failed to read DOCX: {exc}") from exc
+  lines: list[tuple[str, str | None]] = []
+  for paragraph in document.paragraphs:
+    text = paragraph.text.strip()
+    style = (getattr(paragraph.style, "name", "") or "").lower()
+    is_heading = bool(text) and style.startswith(_HEADING_STYLES)
+    lines.append((text, text if is_heading else None))
+  segments = _sections(lines)
+  tables = [markdown for markdown in map(_table_as_markdown, document.tables) if markdown]
+  if tables:
+    segments.append(("\n\n".join(tables), {"section": "Tablas"}))
+  return segments
+
+
+def _markdown_segments(text: str) -> list[tuple[str, dict[str, Any]]]:
+  lines = []
+  for line in text.splitlines():
+    match = _MD_HEADING.match(line)
+    lines.append((line.strip(), match.group(1).strip() if match else None))
+  return _sections(lines)
+
+
+def chunk_segments(segments: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+  """Chunk each segment on its own so every chunk keeps a single page/section."""
+  return [(piece, meta) for text, meta in segments for piece in chunk_text(text)]
+
+
+# --- Ingestion: register (fast) then index (extract, chunk, store) ---------------------------
+
+
+def _stored_path(stored_as: str) -> Path:
+  return get_knowledge_documents_dir() / stored_as
+
+
+def register_document(
   *,
   filename: str,
   raw: bytes,
   tags: list[str] | None = None,
-  embeddings: list[list[float]] | None = None,
   created_by: str | None = None,
-  embedding_model: str | None = None,
   project_id: str | None = None,
 ) -> dict[str, Any]:
-  """Store and index a document in a project (None = general, shared with everyone).
+  """Save the file and create its document row as `pending`, without extracting anything, so an
+  upload can answer at once and `index_document` runs later.
 
   Within the same project, identical bytes are not stored twice: the existing document is returned
   with `duplicate=True`, and a new file with the name of an existing one becomes its next version.
-  The caller must have checked that the user may write to `project_id`."""
+  The caller must have checked that the user may write to `project_id` (None = general)."""
   ensure_knowledge_dirs()
   checksum = hashlib.sha256(raw).hexdigest()
   existing = find_document_by_checksum(checksum, project_id=project_id)
   if existing:
     return {**existing, "duplicate": True}
-  text = extract_text(filename, raw)
-  if not text.strip():
-    raise ValueError("No extractable text found in document.")
-
-  tags = list(tags or [])
-  suspicious = detect_injection(text)
-  if suspicious:
-    # Kept and searchable, but flagged: the prompt-side check decides what the model gets to see.
-    logger.warning("injection_detected_on_ingest filename=%s rules=%s", filename, ",".join(suspicious))
-    if SUSPICIOUS_TAG not in tags:
-      tags.append(SUSPICIOUS_TAG)
 
   doc_id = str(uuid.uuid4())
   safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", filename)
   stored_name = f"{doc_id}_{safe_name}"
-
   docs_dir = get_knowledge_documents_dir()
   docs_dir.mkdir(parents=True, exist_ok=True)
   (docs_dir / stored_name).write_bytes(raw)
 
-  pieces = chunk_text(text)
   now = datetime.now(timezone.utc).isoformat()
-  tags_clean = tags or []
-
-  embedding_dimension = len(embeddings[0]) if embeddings else None
+  tags_clean = list(tags or [])
   with _db() as conn:
     cur = conn.cursor()
     cur.execute(
@@ -458,46 +537,123 @@ def ingest_document(
     cur.execute(
       """INSERT INTO documents
              (id, filename, stored_as, tags, chunk_count, char_count, uploaded_at,
-              created_by, checksum, version, embedding_model, embedding_dimension, project_id)
-             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-      (doc_id, filename, stored_name, json.dumps(tags_clean), len(pieces), len(text), now,
-       created_by, checksum, version, embedding_model, embedding_dimension, project_id),
+              created_by, checksum, version, project_id, index_status)
+             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+      (doc_id, filename, stored_name, json.dumps(tags_clean), 0, 0, now,
+       created_by, checksum, version, project_id, "pending"),
     )
-    for i, piece in enumerate(pieces):
-      chunk_emb = embeddings[i] if embeddings and i < len(embeddings) else None
-      cur.execute(
-        """INSERT INTO chunks
-               (chunk_id, document_id, filename, tags, chunk_index, text, embedding, uploaded_at, project_id)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-        (
-          f"{doc_id}:{i}",
-          doc_id,
-          filename,
-          json.dumps(tags_clean),
-          i,
-          piece,
-          chunk_emb,
-          now,
-          project_id,
-        ),
-      )
-
   return {
     "id": doc_id,
     "filename": filename,
     "stored_as": stored_name,
     "tags": tags_clean,
-    "chunk_count": len(pieces),
+    "chunk_count": 0,
     "uploaded_at": now,
-    "char_count": len(text),
+    "char_count": 0,
     "created_by": created_by,
     "checksum": checksum,
     "version": version,
     "source_type": "upload",
-    "index_status": "indexed",
+    "index_status": "pending",
+    "index_error": None,
     "project_id": project_id,
     "duplicate": False,
   }
+
+
+def _set_status(document_id: str, status: str, error: str | None = None) -> None:
+  with _db() as conn:
+    conn.cursor().execute(
+      "UPDATE documents SET index_status = %s, index_error = %s WHERE id = %s",
+      (status, error, document_id),
+    )
+
+
+def index_document(
+  document_id: str,
+  *,
+  embeddings: list[list[float]] | None = None,
+  embedding_model: str | None = None,
+) -> dict[str, Any]:
+  """Extract, chunk and store a registered document, replacing any chunks it had (so it also
+  reindexes). Leaves the document `indexed`, or `failed` with the reason, and returns it."""
+  document = get_document(document_id)
+  if not document:
+    raise KeyError(document_id)
+  _set_status(document_id, "indexing")
+  try:
+    raw = _stored_path(document["stored_as"]).read_bytes()
+    segments = [(text, meta) for text, meta in extract_segments(document["filename"], raw) if text.strip()]
+    if not segments:
+      raise ValueError("No extractable text found in document.")
+    _store_chunks(document, segments, embeddings, embedding_model)
+  except Exception as exc:
+    reason = str(exc) if isinstance(exc, (ValueError, OSError)) else f"{type(exc).__name__}: {exc}"
+    logger.warning("knowledge_index_failed document=%s error=%s", document_id, reason)
+    _set_status(document_id, "failed", reason[:500])
+    raise
+  return get_document(document_id) or document
+
+
+def _store_chunks(
+  document: dict[str, Any],
+  segments: list[tuple[str, dict[str, Any]]],
+  embeddings: list[list[float]] | None,
+  embedding_model: str | None,
+) -> None:
+  text = "\n".join(segment for segment, _ in segments)
+  tags = list(document.get("tags") or [])
+  suspicious = detect_injection(text)
+  if suspicious:
+    # Kept and searchable, but flagged: the prompt-side check decides what the model gets to see.
+    logger.warning("injection_detected_on_ingest filename=%s rules=%s", document["filename"], ",".join(suspicious))
+    if SUSPICIOUS_TAG not in tags:
+      tags.append(SUSPICIOUS_TAG)
+
+  pieces = chunk_segments(segments)
+  doc_id = document["id"]
+  tags_json = json.dumps(tags)
+  with _db() as conn:
+    cur = conn.cursor()
+    cur.execute("DELETE FROM chunks WHERE document_id = %s", (doc_id,))
+    for i, (piece, meta) in enumerate(pieces):
+      chunk_emb = embeddings[i] if embeddings and i < len(embeddings) else None
+      cur.execute(
+        """INSERT INTO chunks
+               (chunk_id, document_id, filename, tags, chunk_index, text, embedding, uploaded_at,
+                project_id, page, section)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+        (f"{doc_id}:{i}", doc_id, document["filename"], tags_json, i, piece, chunk_emb,
+         document["uploaded_at"], document.get("project_id"), meta.get("page"), meta.get("section")),
+      )
+    cur.execute(
+      """UPDATE documents SET tags = %s, chunk_count = %s, char_count = %s, index_status = 'indexed',
+             index_error = NULL, embedding_model = %s, embedding_dimension = %s WHERE id = %s""",
+      (tags_json, len(pieces), len(text), embedding_model, len(embeddings[0]) if embeddings else None, doc_id),
+    )
+
+
+def ingest_document(
+  *,
+  filename: str,
+  raw: bytes,
+  tags: list[str] | None = None,
+  embeddings: list[list[float]] | None = None,
+  created_by: str | None = None,
+  embedding_model: str | None = None,
+  project_id: str | None = None,
+) -> dict[str, Any]:
+  """Register and index a document in one go. A document without text is not kept: it raises
+  ValueError, as before. See `register_document` for duplicates and versions."""
+  entry = register_document(filename=filename, raw=raw, tags=tags, created_by=created_by, project_id=project_id)
+  if entry["duplicate"]:
+    return entry
+  try:
+    indexed = index_document(entry["id"], embeddings=embeddings, embedding_model=embedding_model)
+  except Exception:
+    delete_document(entry["id"])
+    raise
+  return {**entry, **indexed, "duplicate": False}
 
 
 def find_document_by_checksum(checksum: str, *, project_id: str | None = None) -> dict[str, Any] | None:
@@ -553,6 +709,8 @@ def _chunk_dict(row: dict[str, Any], *, scored: bool = False) -> dict[str, Any]:
     "text": row["text"],
     "uploaded_at": _timestamp(row["uploaded_at"]),
     "project_id": row.get("project_id"),
+    "page": row.get("page"),
+    "section": row.get("section"),
   }
   if scored:
     chunk["score"] = float(row["score"])
@@ -575,6 +733,7 @@ def _document_dict(row: dict[str, Any]) -> dict[str, Any]:
     "source_uri": row.get("source_uri"),
     "embedding_model": row.get("embedding_model"),
     "index_status": row.get("index_status") or "indexed",
+    "index_error": row.get("index_error"),
     "project_id": row.get("project_id"),
   }
 
@@ -588,7 +747,7 @@ def list_documents(scope: KnowledgeScope = GENERAL_ONLY) -> list[dict[str, Any]]
   return [_document_dict(row) for row in rows]
 
 
-_CHUNK_COLUMNS = "chunk_id, document_id, filename, tags, chunk_index, text, uploaded_at, project_id"
+_CHUNK_COLUMNS = "chunk_id, document_id, filename, tags, chunk_index, text, uploaded_at, project_id, page, section"
 
 
 def load_chunks(scope: KnowledgeScope = GENERAL_ONLY) -> list[dict[str, Any]]:

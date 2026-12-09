@@ -4,7 +4,7 @@ from pathlib import Path
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from app.api.deps import get_current_user
@@ -13,7 +13,9 @@ from app.context.knowledge import (
   get_db_status,
   get_document,
   get_knowledge_base_dir,
+  index_document,
   ingest_document,
+  register_document,
   list_documents,
 )
 from app.context.knowledge_migration import (
@@ -83,21 +85,43 @@ def can_delete_document(user: dict[str, Any], document: dict[str, Any]) -> bool:
   return bool(author) and author == _user_id(user)
 
 
-def _ingest_or_reason(
-  file: UploadFile, raw: bytes, tags: list[str], user: dict[str, Any], project_id: str | None = None
-) -> tuple[dict[str, Any] | None, str | None]:
-  """The ingested document, or the reason it was rejected."""
+# Files above this size are indexed after the response, so a large upload does not hold the
+# request open: the document comes back `pending` and the page polls its status.
+INLINE_INDEX_MAX_BYTES = 1_000_000
+
+
+def index_in_background(document_id: str) -> None:
+  """Index a registered document; failures are recorded on the document (`failed` + reason)."""
   try:
-    entry = ingest_document(
-      filename=file.filename, raw=raw, tags=tags, created_by=_user_id(user), project_id=project_id
-    )
-    return entry, None
+    index_document(document_id)
+  except Exception:
+    pass  # index_document already logged it and stored the reason.
+
+
+def _ingest_or_reason(
+  file: UploadFile,
+  raw: bytes,
+  tags: list[str],
+  user: dict[str, Any],
+  project_id: str | None = None,
+  background: BackgroundTasks | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+  """The ingested (or, when large, registered and queued) document, or the reason it was rejected."""
+  try:
+    fields = dict(filename=file.filename, raw=raw, tags=tags, created_by=_user_id(user), project_id=project_id)
+    if background is not None and len(raw) > INLINE_INDEX_MAX_BYTES:
+      entry = register_document(**fields)
+      if not entry["duplicate"]:
+        background.add_task(index_in_background, entry["id"])
+      return entry, None
+    return ingest_document(**fields), None
   except ValueError as exc:
     return None, str(exc)
 
 
 @router.post("/documents")
 async def upload_document(
+  background: BackgroundTasks,
   file: UploadFile = File(...),
   tags: str = Form(default=""),
   project_id: str = Form(default=""),
@@ -108,7 +132,7 @@ async def upload_document(
   raw = await file.read()
   if not raw:
     raise HTTPException(status_code=400, detail="Empty file")
-  entry, error = _ingest_or_reason(file, raw, _split_tags(tags), current_user, target)
+  entry, error = _ingest_or_reason(file, raw, _split_tags(tags), current_user, target, background)
   if error:
     raise HTTPException(status_code=400, detail=error)
   return {"document": entry}
@@ -116,6 +140,7 @@ async def upload_document(
 
 @router.post("/documents/batch")
 async def upload_documents_batch(
+  background: BackgroundTasks,
   files: list[UploadFile] = File(...),
   tags: str = Form(default=""),
   project_id: str = Form(default=""),
@@ -130,7 +155,7 @@ async def upload_documents_batch(
   errors: list[str] = []
   for file in files:
     raw = await file.read()
-    entry, error = _ingest_or_reason(file, raw, tag_list, current_user, target) if raw else (None, "empty")
+    entry, error = _ingest_or_reason(file, raw, tag_list, current_user, target, background) if raw else (None, "empty")
     if error:
       errors.append(f"{file.filename}: {error}")
     else:
@@ -154,6 +179,24 @@ async def remove_document(
     raise HTTPException(status_code=403, detail="Solo el autor o un administrador puede eliminar este documento.")
   delete_document(document_id)
   return {"ok": True}
+
+
+@router.post("/documents/{document_id}/reindex")
+async def reindex_document(
+  document_id: str,
+  background: BackgroundTasks,
+  current_user: dict[str, Any] = Depends(get_current_user),
+  scope: KnowledgeScope = Depends(knowledge_scope),
+) -> dict[str, Any]:
+  """Extract and index the stored file again (after a failure, or to pick up a better extractor).
+  Same permission as deleting: its author or an admin."""
+  document = get_document(document_id)
+  if not document or not scope.allows(document.get("project_id")):
+    raise HTTPException(status_code=404, detail="Document not found")
+  if not can_delete_document(current_user, document):
+    raise HTTPException(status_code=403, detail="Solo el autor o un administrador puede reindexar este documento.")
+  background.add_task(index_in_background, document_id)
+  return {"document": {**document, "index_status": "pending", "index_error": None}}
 
 
 @router.post("/retrieve")

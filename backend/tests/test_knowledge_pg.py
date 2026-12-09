@@ -614,3 +614,23 @@ def test_traceability_columns_are_added_to_an_existing_table(kn):
   kn._SCHEMA_INITIALIZED = False  # a second startup must not fail or lose data
   stored = kn.get_document(doc["id"])
   assert stored["version"] == 1 and stored["checksum"] == doc["checksum"] and stored["project_id"] is None
+
+
+def test_register_index_and_reindex_keep_status_and_locations(kn):
+  entry = kn.register_document(filename="notas.md", raw="# Alcance\nadmisiones y altas\n# Riesgos\ndatos legados".encode())
+  assert kn.get_document(entry["id"])["index_status"] == "pending"
+  indexed = kn.index_document(entry["id"])
+  assert indexed["index_status"] == "indexed" and indexed["chunk_count"] == 2
+  sections = sorted(c["section"] for c in kn.load_chunks() if c["document_id"] == entry["id"])
+  assert sections == ["Alcance", "Riesgos"]
+  kn.index_document(entry["id"])  # reindex replaces, never duplicates
+  assert kn.get_document(entry["id"])["chunk_count"] == 2
+  assert len([c for c in kn.load_chunks() if c["document_id"] == entry["id"]]) == 2
+
+
+def test_a_document_without_text_is_marked_failed(kn):
+  entry = kn.register_document(filename="vacío.txt", raw=b"   ")
+  with pytest.raises(ValueError):
+    kn.index_document(entry["id"])
+  stored = kn.get_document(entry["id"])
+  assert stored["index_status"] == "failed" and "No extractable text" in stored["index_error"]

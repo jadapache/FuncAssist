@@ -9,7 +9,9 @@ export type KnowledgeDocument = {
   checksum?: string | null
   version?: number
   source_type?: string
-  index_status?: string
+  /** pending/indexing while large files are processed in the background; failed keeps the reason. */
+  index_status?: 'pending' | 'indexing' | 'indexed' | 'failed' | string
+  index_error?: string | null
   /** null/undefined: general document, visible to everyone. */
   project_id?: string | null
   /** Set on upload when the same bytes were already in the knowledge base. */

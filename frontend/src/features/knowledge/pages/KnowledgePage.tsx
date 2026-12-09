@@ -102,8 +102,8 @@ export const KnowledgePage = () => {
   const [result, setResult] = useState<Record<string, unknown> | null>(null)
   const [testingRAG, setTestingRAG] = useState(false)
 
-  const load = useCallback(async () => {
-    setLoadingDocs(true)
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoadingDocs(true)
     try {
       const data = await api.listDocuments()
       setDocuments(data.documents || [])
@@ -125,6 +125,24 @@ export const KnowledgePage = () => {
       .then((data) => setProjects((data.projects || []).filter((p) => !p.archived)))
       .catch(() => setProjects([]))
   }, [])
+
+  // While documents are being indexed in the background, refresh quietly until they finish.
+  const hasPendingDocs = documents.some((d) => d.index_status === 'pending' || d.index_status === 'indexing')
+  useEffect(() => {
+    if (!hasPendingDocs) return
+    const timer = window.setTimeout(() => void load(true), 4000)
+    return () => window.clearTimeout(timer)
+  }, [hasPendingDocs, documents, load])
+
+  const handleReindex = async (doc: KnowledgeDocument) => {
+    try {
+      await api.reindexDocument(doc.id)
+      toast.info(`Reindexando "${doc.filename}"…`)
+      await load(true)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'No se pudo reindexar el documento')
+    }
+  }
 
   const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, `${p.key} · ${p.name}`])), [projects])
 
@@ -194,7 +212,9 @@ export const KnowledgePage = () => {
         fileInputRef.current.value = ''
       }
       await load()
-      if (uploaded.document.duplicate) {
+      if (uploaded.document.index_status === 'pending') {
+        toast.info(`"${uploaded.document.filename}" se subió y se está indexando en segundo plano.`)
+      } else if (uploaded.document.duplicate) {
         toast.info(`Ese contenido ya estaba en la base de conocimiento como "${uploaded.document.filename}".`)
       } else {
         toast.success(
@@ -742,6 +762,25 @@ export const KnowledgePage = () => {
                           {projectNames.get(doc.project_id) ?? 'Proyecto'}
                         </span>
                       )}
+                      {(doc.index_status === 'pending' || doc.index_status === 'indexing') && (
+                        <span className="flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-700" role="status">
+                          <RefreshCw className="h-3 w-3 animate-spin" />
+                          Indexando…
+                        </span>
+                      )}
+                      {doc.index_status === 'failed' && (
+                        <span className="flex items-center gap-1 rounded-md bg-red-50 px-1.5 py-0.5 font-semibold text-red-700" title={doc.index_error || 'Error al indexar'}>
+                          Error al indexar
+                          <button
+                            type="button"
+                            onClick={() => void handleReindex(doc)}
+                            className="underline cursor-pointer"
+                            aria-label={`Reintentar indexación de ${doc.filename}`}
+                          >
+                            Reintentar
+                          </button>
+                        </span>
+                      )}
                       <span>•</span>
                       <span className="flex items-center gap-1 font-medium text-slate-600">
                         <HardDrive className="h-3 w-3 text-slate-400 shrink-0" />
@@ -803,6 +842,25 @@ export const KnowledgePage = () => {
                       {doc.project_id && (
                         <span className="rounded-md bg-blue-50 px-1.5 py-0.5 font-semibold text-[#002777]" title="Solo visible para los miembros del proyecto">
                           {projectNames.get(doc.project_id) ?? 'Proyecto'}
+                        </span>
+                      )}
+                      {(doc.index_status === 'pending' || doc.index_status === 'indexing') && (
+                        <span className="flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-700" role="status">
+                          <RefreshCw className="h-3 w-3 animate-spin" />
+                          Indexando…
+                        </span>
+                      )}
+                      {doc.index_status === 'failed' && (
+                        <span className="flex items-center gap-1 rounded-md bg-red-50 px-1.5 py-0.5 font-semibold text-red-700" title={doc.index_error || 'Error al indexar'}>
+                          Error al indexar
+                          <button
+                            type="button"
+                            onClick={() => void handleReindex(doc)}
+                            className="underline cursor-pointer"
+                            aria-label={`Reintentar indexación de ${doc.filename}`}
+                          >
+                            Reintentar
+                          </button>
                         </span>
                       )}
                         <span>•</span>
