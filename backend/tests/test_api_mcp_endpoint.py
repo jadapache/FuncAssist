@@ -72,7 +72,7 @@ def test_tools_list_follows_scopes_and_ceiling(env):
 def test_tools_call_returns_protected_content(env, monkeypatch):
   seen = {}
 
-  async def fake_assemble(query, sources, user_id):
+  async def fake_assemble(query, sources, user_id, project_id=None):
     seen.update(query=query, sources=sources, user_id=user_id)
     return SimpleNamespace(is_empty=False, chunks=[SimpleNamespace(id="c", source_label="Wiki", text="Escribir a ana@example.org")])
   monkeypatch.setattr(reg, "assemble_context", fake_assemble)

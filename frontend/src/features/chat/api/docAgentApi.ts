@@ -30,6 +30,8 @@ export interface AgenticPromptPayload {
   chat_context?: string[]
   sources?: string[]
   document_ids?: string[]
+  /** Active project: knowledge is general plus this project. Omitted = general plus all of the user's projects. */
+  project_id?: string
   template_id?: string
   run_id?: string
   conversation_id?: string
@@ -74,6 +76,7 @@ export const docAgentApi = {
         chat_context: payload.chat_context,
         sources: payload.sources,
         document_ids: payload.document_ids,
+        projectId: payload.project_id || undefined,
         templateId: payload.template_id,
         conversationId: payload.conversation_id,
         userMessageId: payload.user_message_id,
@@ -134,6 +137,7 @@ export const docAgentApi = {
         chat_context: payload.chat_context,
         sources: payload.sources,
         document_ids: payload.document_ids,
+        projectId: payload.project_id || undefined,
         templateId: payload.template_id,
         runId: payload.run_id,
         conversationId: payload.conversation_id,

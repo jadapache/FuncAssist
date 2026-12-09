@@ -19,6 +19,7 @@ import { VoiceInput } from '../../transcription/components/VoiceInput'
 import type { EphemeralAttachmentDoc } from '../api/docAgentApi'
 import type { CorporateTemplate } from '../../../api/client'
 import { FEATURE_METAS } from '../../settings/components/prompts_rubrics/types'
+import type { Project } from '../../projects/api/projectsApi'
 import type { AttachedImage } from '../hooks/useChatAttachments'
 
 interface ChatInputBarProps {
@@ -56,6 +57,10 @@ interface ChatInputBarProps {
   availableIntegrations: Array<{ id: string; label: string }>
   toggleSource: (srcId: string) => void
   toggleAllIntegrations: () => void
+  /** Projects the user belongs to; the chat searches general knowledge plus the active one. */
+  projects?: Project[]
+  activeProjectId?: string
+  onProjectChange?: (projectId: string) => void
   // Submission
   onSubmitForm: (e?: FormEvent) => void
   onCancelRun: () => void
@@ -98,6 +103,9 @@ export const ChatInputBar = ({
   availableIntegrations,
   toggleSource,
   toggleAllIntegrations,
+  projects = [],
+  activeProjectId = '',
+  onProjectChange,
   onSubmitForm,
   onCancelRun,
   focusEditorEnd,
@@ -403,6 +411,23 @@ export const ChatInputBar = ({
                 <BookOpen className="h-3.5 w-3.5" />
                 <span>Biblioteca</span>
               </button>
+
+              {isKnowledgeActive && projects.length > 0 && onProjectChange && (
+                <select
+                  aria-label="Proyecto de la conversación"
+                  title="Conocimiento general más el del proyecto elegido"
+                  value={activeProjectId}
+                  onChange={(e) => onProjectChange(e.target.value)}
+                  className="max-w-44 truncate text-xs font-semibold px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 cursor-pointer focus:ring-2 focus:ring-[#002777] outline-hidden"
+                >
+                  <option value="">Todos mis proyectos</option>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.key} · {p.name}
+                    </option>
+                  ))}
+                </select>
+              )}
 
               <div
                 className="relative"

@@ -22,6 +22,8 @@ class AgenticPromptRequest(CamelModel):
     chat_context: Optional[Union[List[str], str]] = None
     sources: Optional[List[str]] = Field(default_factory=list)
     document_ids: Optional[List[str]] = Field(default_factory=list, alias="documentIds")
+    # Active project: knowledge comes from general documents plus this project (if the user is a member).
+    project_id: Optional[str] = Field(None, alias="projectId", max_length=36)
     attached_docs: Optional[List[Dict[str, Any]]] = Field(default_factory=list, alias="attachedDocs")
     template_id: Optional[str] = Field(None, alias="templateId")
     run_id: Optional[str] = Field(None, alias="runId")

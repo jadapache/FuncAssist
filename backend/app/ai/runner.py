@@ -590,6 +590,8 @@ class AgenticChatConfig:
     feature: str = "mejoras_doc"
     sources: list[str] | None = None
     document_ids: list[str] | None = None
+    # Active project; None searches general knowledge plus every project the user belongs to.
+    project_id: str | None = None
     chat_context: str | None = None
     history: list[dict[str, Any]] | None = None
     conversation_id: str | None = None
@@ -739,7 +741,7 @@ class _ChatPrep:
 async def _assemble_bundle(cfg: AgenticChatConfig, allowed: list[str]) -> Any:
     if not allowed:
         return None
-    return await assemble_context(query=cfg.query, sources=allowed, user_id=cfg.user_id)
+    return await assemble_context(query=cfg.query, sources=allowed, user_id=cfg.user_id, project_id=cfg.project_id)
 
 
 async def _resolve_main_provider(cfg: AgenticChatConfig) -> AIProvider:
@@ -979,7 +981,9 @@ def _usage_event(usage: dict[str, Any], route: str) -> AgentEvent:
 async def _agent_route(cfg: AgenticChatConfig, prep: _ChatPrep) -> AsyncIterator[str | AgentEvent]:
     cfg.run_info.update(route="agent", stage="agent")
     document_ids = list(cfg.document_ids or [])
-    tool_ctx = ToolContext(user_id=cfg.user_id, allowed_sources=prep.allowed, allowed_document_ids=document_ids)
+    tool_ctx = ToolContext(
+        user_id=cfg.user_id, project_id=cfg.project_id, allowed_sources=prep.allowed, allowed_document_ids=document_ids
+    )
     output: list[str] = []
     usage: dict[str, Any] = {}
     t0 = time.perf_counter()

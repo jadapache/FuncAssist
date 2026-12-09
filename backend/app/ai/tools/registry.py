@@ -18,6 +18,7 @@ class ToolContext:
     so every handler must clamp them against these fields, never trust them.
     """
     user_id: str | None = None
+    project_id: str | None = None
     allowed_sources: list[str] | None = None
     allowed_document_ids: list[str] = field(default_factory=list)
     token_budget: int = 4000
@@ -90,7 +91,7 @@ async def _search_knowledge(args: dict[str, Any], ctx: ToolContext) -> str:
     sources = _requested_sources(args, permitted)
     if not sources:
         return f"[Error]: Fuentes no permitidas. Disponibles: {', '.join(permitted)}"
-    bundle = await assemble_context(query=query, sources=sources, user_id=ctx.user_id)
+    bundle = await assemble_context(query=query, sources=sources, user_id=ctx.user_id, project_id=ctx.project_id)
     if bundle.is_empty:
         return "[Resultado]: No se encontró información en las fuentes conectadas."
     parts = [f"[Chunk ID: {c.id} | Fuente: {c.source_label}]:\n{c.text[:800]}" for c in bundle.chunks[:5]]

@@ -32,7 +32,7 @@ def test_register_custom_tool():
 async def test_search_knowledge_permissions(monkeypatch):
   calls = []
 
-  async def fake_assemble(query, sources, user_id):
+  async def fake_assemble(query, sources, user_id, project_id=None):
     calls.append((query, sources, user_id))
     if query == "vacío":
       return SimpleNamespace(is_empty=True, chunks=[])

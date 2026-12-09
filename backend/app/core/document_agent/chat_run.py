@@ -310,6 +310,7 @@ async def prepare_chat_run(
         feature=feature,
         sources=sources_to_use,
         document_ids=document_ids,
+        project_id=(req.project_id or "").strip() or None,
         chat_context=chat_ctx_str,
         history=chat_history,
         conversation_id=req.conversation_id,

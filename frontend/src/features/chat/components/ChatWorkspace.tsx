@@ -22,6 +22,7 @@ import { useCorporateTemplatesList } from '../hooks/useCorporateTemplatesList'
 import { useChatAttachments } from '../hooks/useChatAttachments'
 import { ChatMessageList } from './ChatMessageList'
 import { ChatInputBar } from './ChatInputBar'
+import { useActiveProject } from '../../projects/hooks/useActiveProject'
 import { ArtifactModal } from './ArtifactModal'
 import type { Artifact } from '../../../types/artifacts'
 
@@ -118,6 +119,7 @@ export const ChatWorkspace = ({
     () => CHAT_SOURCE_OPTIONS.filter((opt) => opt.id !== 'knowledge'),
     [],
   )
+  const { projects, activeProjectId, setActiveProjectId } = useActiveProject()
   const [sources, setSources] = useState<string[]>(
     effectiveConfig.defaultSources || ['knowledge', ...availableIntegrations.map((i) => i.id)],
   )
@@ -317,6 +319,7 @@ export const ChatWorkspace = ({
     templateContent: selectedTemplateId ? templateContent : '',
     templateId: selectedTemplateId,
     sources,
+    projectId: activeProjectId,
     activeConversation,
     activeArtifact,
     activeArtifactId,
@@ -495,6 +498,9 @@ export const ChatWorkspace = ({
             availableIntegrations={availableIntegrations}
             toggleSource={toggleSource}
             toggleAllIntegrations={toggleAllIntegrations}
+            projects={projects}
+            activeProjectId={activeProjectId}
+            onProjectChange={setActiveProjectId}
             onSubmitForm={handleSubmitForm}
             onCancelRun={() => void handleCancelRun()}
             focusEditorEnd={focusEditorEnd}

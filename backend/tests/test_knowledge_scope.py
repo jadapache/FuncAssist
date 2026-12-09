@@ -83,3 +83,35 @@ async def test_assemble_context_searches_with_the_users_scope(monkeypatch):
   await service.assemble_context(query="q", sources=["knowledge"], user_id="u1", project_id="p2")
   await service.assemble_context(query="q", sources=["knowledge"], user_id="u1", project_id="p9")
   assert seen == [KnowledgeScope(frozenset({"p1", "p2"})), KnowledgeScope(frozenset({"p2"})), GENERAL_ONLY]
+
+
+@pytest.mark.asyncio
+async def test_chat_runs_pass_the_active_project_to_the_context(monkeypatch):
+  from app.ai import runner
+  from app.core.document_agent.payloads import AgenticPromptRequest
+
+  assert AgenticPromptRequest.model_validate({"prompt": "x", "projectId": "p1"}).project_id == "p1"
+  seen = {}
+
+  async def assemble(**kwargs):
+    seen.update(kwargs)
+
+  monkeypatch.setattr(runner, "assemble_context", assemble)
+  await runner._assemble_bundle(runner.AgenticChatConfig(query="q", user_id="u1", project_id="p1"), ["knowledge"])
+  assert (seen["user_id"], seen["project_id"]) == ("u1", "p1")
+
+
+@pytest.mark.asyncio
+async def test_the_search_tool_keeps_the_active_project(monkeypatch):
+  from app.ai.tools import registry as reg
+
+  seen = {}
+
+  async def assemble(**kwargs):
+    seen.update(kwargs)
+    return SimpleNamespace(is_empty=True)
+
+  monkeypatch.setattr(reg, "assemble_context", assemble)
+  ctx = reg.ToolContext(user_id="u1", project_id="p1", allowed_sources=["knowledge"])
+  await reg._search_knowledge({"query": "q"}, ctx)
+  assert seen["project_id"] == "p1"

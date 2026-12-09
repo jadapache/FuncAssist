@@ -207,7 +207,7 @@ async def test_call_cannot_reach_other_users_data(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_call_end_to_end_protects_result(monkeypatch):
-  async def fake_assemble(query, sources, user_id):
+  async def fake_assemble(query, sources, user_id, project_id=None):
     from types import SimpleNamespace
     return SimpleNamespace(is_empty=False, chunks=[SimpleNamespace(id="c1", source_label="Wiki", text="Escribir a ana@example.org")])
   monkeypatch.setattr(reg, "assemble_context", fake_assemble)

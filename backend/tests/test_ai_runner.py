@@ -149,7 +149,7 @@ def grounded(monkeypatch):
   async def get_rubric(f):
     return {"version": "r1"}
 
-  async def assemble(query, sources, user_id=None):
+  async def assemble(query, sources, user_id=None, project_id=None):
     return state.bundle
 
   monkeypatch.setattr(runner, "get_prompt", get_prompt)
@@ -346,7 +346,7 @@ def chat(monkeypatch, logs):
   def resolve(**kw):
     return state.fast if kw.get("tier") == "fast" else state.provider
 
-  async def assemble(query, sources, user_id=None):
+  async def assemble(query, sources, user_id=None, project_id=None):
     return state.bundle
 
   async def get_prompt(f):

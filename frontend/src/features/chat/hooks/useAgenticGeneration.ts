@@ -30,6 +30,8 @@ interface UseAgenticGenerationOptions {
   templateContent: string
   templateId: string | null
   sources: string[]
+  /** Active project for knowledge retrieval ('' or undefined = all of the user's projects). */
+  projectId?: string
   activeConversation: ChatConversation | null
   activeArtifact: Artifact | null
   activeArtifactId: string | null
@@ -260,6 +262,7 @@ export function useAgenticGeneration(opts: UseAgenticGenerationOptions): Generat
     templateContent,
     templateId,
     sources,
+    projectId,
     activeConversation,
     activeArtifact,
     activeArtifactId,
@@ -372,6 +375,7 @@ export function useAgenticGeneration(opts: UseAgenticGenerationOptions): Generat
             template_id: templateId || undefined,
             chat_context: currentMsgs.slice(-4).map((m) => `${m.role}: ${m.content}`),
             sources,
+            project_id: projectId || undefined,
             conversation_id: targetConvId,
             user_message_id: userMessage.id,
             assistant_message_id: assistantMsgId,
@@ -691,6 +695,7 @@ export function useAgenticGeneration(opts: UseAgenticGenerationOptions): Generat
       templateContent,
       config,
       sources,
+      projectId,
       adapter,
       agent,
       artifacts,
