@@ -11,6 +11,7 @@ from app.api.deps import get_current_user
 from app.context.knowledge import (
   delete_document,
   get_db_status,
+  get_document,
   get_knowledge_base_dir,
   ingest_document,
   list_documents,
@@ -50,10 +51,25 @@ def _split_tags(tags: str) -> list[str]:
   return [tag.strip() for tag in tags.split(",") if tag.strip()]
 
 
-def _ingest_or_reason(file: UploadFile, raw: bytes, tags: list[str]) -> tuple[dict[str, Any] | None, str | None]:
+def _user_id(user: dict[str, Any]) -> str | None:
+  return str(user.get("id") or "") or None
+
+
+def can_delete_document(user: dict[str, Any], document: dict[str, Any]) -> bool:
+  """Everyone reads the shared knowledge base; only its author or an admin removes a document.
+  Legacy documents without an author can only be removed by an admin."""
+  if user.get("role") == "admin":
+    return True
+  author = document.get("created_by")
+  return bool(author) and author == _user_id(user)
+
+
+def _ingest_or_reason(
+  file: UploadFile, raw: bytes, tags: list[str], user: dict[str, Any]
+) -> tuple[dict[str, Any] | None, str | None]:
   """The ingested document, or the reason it was rejected."""
   try:
-    return ingest_document(filename=file.filename, raw=raw, tags=tags), None
+    return ingest_document(filename=file.filename, raw=raw, tags=tags, created_by=_user_id(user)), None
   except ValueError as exc:
     return None, str(exc)
 
@@ -62,11 +78,12 @@ def _ingest_or_reason(file: UploadFile, raw: bytes, tags: list[str]) -> tuple[di
 async def upload_document(
   file: UploadFile = File(...),
   tags: str = Form(default=""),
+  current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
   raw = await file.read()
   if not raw:
     raise HTTPException(status_code=400, detail="Empty file")
-  entry, error = _ingest_or_reason(file, raw, _split_tags(tags))
+  entry, error = _ingest_or_reason(file, raw, _split_tags(tags), current_user)
   if error:
     raise HTTPException(status_code=400, detail=error)
   return {"document": entry}
@@ -76,6 +93,7 @@ async def upload_document(
 async def upload_documents_batch(
   files: list[UploadFile] = File(...),
   tags: str = Form(default=""),
+  current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
   if not files:
     raise HTTPException(status_code=400, detail="At least one file is required.")
@@ -84,7 +102,7 @@ async def upload_documents_batch(
   errors: list[str] = []
   for file in files:
     raw = await file.read()
-    entry, error = _ingest_or_reason(file, raw, tag_list) if raw else (None, "empty")
+    entry, error = _ingest_or_reason(file, raw, tag_list, current_user) if raw else (None, "empty")
     if error:
       errors.append(f"{file.filename}: {error}")
     else:
@@ -95,17 +113,23 @@ async def upload_documents_batch(
 
 
 @router.delete("/documents/{document_id}")
-async def remove_document(document_id: str) -> dict[str, Any]:
-  ok = delete_document(document_id)
-  if not ok:
+async def remove_document(
+  document_id: str,
+  current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+  document = get_document(document_id)
+  if not document:
     raise HTTPException(status_code=404, detail="Document not found")
+  if not can_delete_document(current_user, document):
+    raise HTTPException(status_code=403, detail="Solo el autor o un administrador puede eliminar este documento.")
+  delete_document(document_id)
   return {"ok": True}
 
 
 @router.post("/retrieve")
 async def retrieve(body: RetrieveRequest) -> dict[str, Any]:
   bundle = await assemble_context(query=body.query, sources=body.sources, top_k=body.top_k)
-  return bundle.model_dump()
+  return {**bundle.model_dump(), "citations": [c.model_dump() for c in bundle.citations()]}
 
 
 # ---------------------------------------------------------------------------

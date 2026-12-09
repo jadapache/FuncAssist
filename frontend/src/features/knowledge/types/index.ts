@@ -5,6 +5,13 @@ export type KnowledgeDocument = {
   chunk_count: number
   uploaded_at: string
   char_count: number
+  created_by?: string | null
+  checksum?: string | null
+  version?: number
+  source_type?: string
+  index_status?: string
+  /** Set on upload when the same bytes were already in the knowledge base. */
+  duplicate?: boolean
 }
 
 export type KnowledgePathResponse = {

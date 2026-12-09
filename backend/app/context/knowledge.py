@@ -17,6 +17,7 @@ Connection parameters are managed via the DATABASE_URL environment variable.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -209,6 +210,33 @@ def _init_indexes(conn) -> None:
     logger.warning("Could not create trigram index: %s", exc)
 
 
+# Traceability columns added after the first release. ADD COLUMN IF NOT EXISTS keeps it idempotent
+# and existing rows get the defaults (legacy documents: no author, version 1, already indexed).
+_TRACEABILITY_COLUMNS = (
+  "created_by TEXT",
+  "checksum VARCHAR(64)",
+  "version INTEGER NOT NULL DEFAULT 1",
+  "source_type TEXT NOT NULL DEFAULT 'upload'",
+  "source_uri TEXT",
+  "embedding_model TEXT",
+  "embedding_dimension INTEGER",
+  "index_status TEXT NOT NULL DEFAULT 'indexed'",
+)
+
+
+def _init_traceability_columns(conn) -> None:
+  cur = conn.cursor()
+  try:
+    for column in _TRACEABILITY_COLUMNS:
+      cur.execute(f"ALTER TABLE documents ADD COLUMN IF NOT EXISTS {column};")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_documents_checksum ON documents(checksum);")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_documents_filename ON documents(filename);")
+    conn.commit()
+  except Exception:
+    conn.rollback()
+    raise
+
+
 def _init_metadata(conn) -> None:
   cur = conn.cursor()
   try:
@@ -229,6 +257,7 @@ def _ensure_pg_schema(conn) -> None:
   _init_extensions(conn)
   _init_tables(conn)
   _init_vector_column(conn)
+  _init_traceability_columns(conn)
   _init_indexes(conn)
   _init_metadata(conn)
 
@@ -372,8 +401,16 @@ def ingest_document(
   raw: bytes,
   tags: list[str] | None = None,
   embeddings: list[list[float]] | None = None,
+  created_by: str | None = None,
+  embedding_model: str | None = None,
 ) -> dict[str, Any]:
+  """Store and index a document. Identical bytes are not stored twice: the existing document is
+  returned with `duplicate=True`. A new file with the name of an existing one becomes its next version."""
   ensure_knowledge_dirs()
+  checksum = hashlib.sha256(raw).hexdigest()
+  existing = find_document_by_checksum(checksum)
+  if existing:
+    return {**existing, "duplicate": True}
   text = extract_text(filename, raw)
   if not text.strip():
     raise ValueError("No extractable text found in document.")
@@ -398,13 +435,19 @@ def ingest_document(
   now = datetime.now(timezone.utc).isoformat()
   tags_clean = tags or []
 
+  embedding_dimension = len(embeddings[0]) if embeddings else None
   with _db() as conn:
     cur = conn.cursor()
+    cur.execute("SELECT MAX(version) AS v FROM documents WHERE filename = %s", (filename,))
+    row = cur.fetchone()
+    version = int((row or {}).get("v") or 0) + 1
     cur.execute(
       """INSERT INTO documents
-             (id, filename, stored_as, tags, chunk_count, char_count, uploaded_at)
-             VALUES (%s, %s, %s, %s, %s, %s, %s)""",
-      (doc_id, filename, stored_name, json.dumps(tags_clean), len(pieces), len(text), now),
+             (id, filename, stored_as, tags, chunk_count, char_count, uploaded_at,
+              created_by, checksum, version, embedding_model, embedding_dimension)
+             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+      (doc_id, filename, stored_name, json.dumps(tags_clean), len(pieces), len(text), now,
+       created_by, checksum, version, embedding_model, embedding_dimension),
     )
     for i, piece in enumerate(pieces):
       chunk_emb = embeddings[i] if embeddings and i < len(embeddings) else None
@@ -432,7 +475,30 @@ def ingest_document(
     "chunk_count": len(pieces),
     "uploaded_at": now,
     "char_count": len(text),
+    "created_by": created_by,
+    "checksum": checksum,
+    "version": version,
+    "source_type": "upload",
+    "index_status": "indexed",
+    "duplicate": False,
   }
+
+
+def find_document_by_checksum(checksum: str) -> dict[str, Any] | None:
+  with _db() as conn:
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM documents WHERE checksum = %s ORDER BY uploaded_at LIMIT 1", (checksum,))
+    row = cur.fetchone()
+  return _document_dict(row) if row else None
+
+
+def get_document(document_id: str) -> dict[str, Any] | None:
+  ensure_knowledge_dirs()
+  with _db() as conn:
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM documents WHERE id = %s", (document_id,))
+    row = cur.fetchone()
+  return _document_dict(row) if row else None
 
 
 def delete_document(document_id: str) -> bool:
@@ -482,6 +548,13 @@ def _document_dict(row: dict[str, Any]) -> dict[str, Any]:
     "chunk_count": row["chunk_count"],
     "char_count": row["char_count"],
     "uploaded_at": _timestamp(row["uploaded_at"]),
+    "created_by": row.get("created_by"),
+    "checksum": row.get("checksum"),
+    "version": row.get("version") or 1,
+    "source_type": row.get("source_type") or "upload",
+    "source_uri": row.get("source_uri"),
+    "embedding_model": row.get("embedding_model"),
+    "index_status": row.get("index_status") or "indexed",
   }
 
 

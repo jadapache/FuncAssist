@@ -271,14 +271,18 @@ class TestHistoryAPI:
 class TestKnowledgeAPI:
   @pytest.fixture(autouse=True)
   def fakes(self, monkeypatch, tmp_path):
-    def ingest(filename, raw, tags):
+    def ingest(filename, raw, tags, created_by=None):
       if filename.startswith("bad"):
         raise ValueError("formato no soportado")
       return {"filename": filename, "size": len(raw), "tags": tags}
 
     monkeypatch.setattr(knowledge, "ingest_document", ingest)
     monkeypatch.setattr(knowledge, "list_documents", lambda: [{"id": "k1"}])
-    monkeypatch.setattr(knowledge, "delete_document", lambda did: did == "k1")
+    self.deleted = []
+    monkeypatch.setattr(knowledge, "delete_document", lambda did: self.deleted.append(did) or True)
+    docs = {"k1": {"id": "k1", "created_by": "u-author"}, "legacy": {"id": "legacy", "created_by": None}}
+    monkeypatch.setattr(knowledge, "get_document", docs.get)
+    self.user = {"id": "u-author", "role": "user"}
     monkeypatch.setattr(knowledge, "get_knowledge_base_dir", lambda: tmp_path)
     monkeypatch.setattr(knowledge, "verify_integrity", lambda: {"ok": True})
     monkeypatch.setattr(knowledge, "rebuild_fts_index", lambda: 12)
@@ -286,12 +290,24 @@ class TestKnowledgeAPI:
     self.status = {"host": "db", "is_postgres": True, "connected": True, "engine": "postgresql", "doc_count": 2}
     monkeypatch.setattr(knowledge, "get_db_status", lambda: dict(self.status))
     self.tmp = tmp_path
-    self.c = _client(knowledge.router)
+    self.c = _client(knowledge.router, {deps.get_current_user: self.user})
+
+  def _as(self, user):
+    return _client(knowledge.router, {deps.get_current_user: user})
 
   def test_list_and_delete(self):
     assert self.c.get("/api/knowledge/documents").json() == {"documents": [{"id": "k1"}]}
     assert self.c.delete("/api/knowledge/documents/k1").json() == {"ok": True}
     assert self.c.delete("/api/knowledge/documents/zz").status_code == 404
+
+  def test_only_author_or_admin_can_delete(self):
+    other = self._as({"id": "u-other", "role": "user"})
+    assert other.get("/api/knowledge/documents").status_code == 200  # shared reading
+    assert other.delete("/api/knowledge/documents/k1").status_code == 403
+    assert other.delete("/api/knowledge/documents/legacy").status_code == 403
+    admin = self._as({"id": "u-admin", "role": "admin"})
+    assert admin.delete("/api/knowledge/documents/legacy").json() == {"ok": True}
+    assert self.deleted == ["legacy"]
 
   def test_upload_single(self):
     r = self.c.post("/api/knowledge/documents", files={"file": ("a.md", b"abc")}, data={"tags": "x, ,y"})

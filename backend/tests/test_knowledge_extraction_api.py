@@ -111,7 +111,7 @@ def test_text_just_over_the_limit_makes_two_chunks():
 def client(monkeypatch):
   calls = []
 
-  def fake_ingest(*, filename, raw, tags):
+  def fake_ingest(*, filename, raw, tags, created_by=None):
     calls.append((filename, raw, tags))
     if raw == b"bad":
       raise ValueError("No extractable text found in document.")

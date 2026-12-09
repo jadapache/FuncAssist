@@ -59,8 +59,13 @@ class FakePGCursor:
       return
 
     if "INSERT INTO documents" in q:
-      doc_id, fn, stored_as, tags, chunk_count, char_count, up_at = p
+      doc_id, fn, stored_as, tags, chunk_count, char_count, up_at, by, checksum, version, model, dim = p
       self.storage["documents"][doc_id] = {
+        "created_by": by,
+        "checksum": checksum,
+        "version": version,
+        "embedding_model": model,
+        "embedding_dimension": dim,
         "id": doc_id,
         "filename": fn,
         "stored_as": stored_as,
@@ -97,6 +102,20 @@ class FakePGCursor:
 
     if "SELECT 1" in q:
       self._last_result = [{"?column?": 1}]
+      return
+
+    if "SELECT MAX(version) AS v FROM documents WHERE filename" in q:
+      versions = [d["version"] for d in self.storage["documents"].values() if d["filename"] == p[0]]
+      self._last_result = [{"v": max(versions) if versions else None}]
+      return
+
+    if "SELECT * FROM documents WHERE checksum" in q:
+      self._last_result = [d for d in self.storage["documents"].values() if d.get("checksum") == p[0]][:1]
+      return
+
+    if "SELECT * FROM documents WHERE id" in q:
+      doc = self.storage["documents"].get(p[0])
+      self._last_result = [doc] if doc else []
       return
 
     if "SELECT * FROM documents" in q:
@@ -363,3 +382,24 @@ def test_ingest_does_not_duplicate_the_flag_tag(mock_postgres_db):
     tags=[SUSPICIOUS_TAG],
   )
   assert doc["tags"].count(SUSPICIOUS_TAG) == 1
+
+
+def test_identical_upload_returns_the_existing_document(mock_postgres_db):
+  from app.context.knowledge import list_documents
+
+  first = ingest_document(filename="a.txt", raw=b"contenido base", created_by="u1")
+  again = ingest_document(filename="otro.txt", raw=b"contenido base", created_by="u2")
+  assert first["duplicate"] is False and again["duplicate"] is True
+  assert again["id"] == first["id"] and again["created_by"] == "u1"
+  assert len(list_documents()) == 1
+
+
+def test_same_name_with_new_content_becomes_the_next_version(mock_postgres_db):
+  from app.context.knowledge import get_document
+
+  v1 = ingest_document(filename="req.txt", raw=b"version uno", created_by="u1")
+  v2 = ingest_document(filename="req.txt", raw=b"version dos", created_by="u1")
+  assert (v1["version"], v2["version"]) == (1, 2)
+  assert v1["checksum"] != v2["checksum"] and len(v2["checksum"]) == 64
+  stored = get_document(v2["id"])
+  assert stored["version"] == 2 and stored["created_by"] == "u1" and stored["index_status"] == "indexed"

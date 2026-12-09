@@ -65,3 +65,15 @@ def test_blank_query_lists_chunks_filtered_by_tags(calls):
   assert retrieval.search_knowledge("  ")[0].score is None
 
 
+
+
+def test_knowledge_chunks_become_citations():
+  from app.context.models import ContextBundle
+  from app.context.retrieval import _to_chunk
+
+  chunk = _to_chunk({"id": "d1:3", "document_id": "d1", "filename": "req.pdf", "index": 3, "text": "x" * 500}, score=0.7)
+  bundle = ContextBundle(query="q", chunks=[chunk])
+  [citation] = bundle.citations()
+  assert (citation.document_id, citation.chunk_id, citation.title) == ("d1", "d1:3", "req.pdf")
+  assert citation.source_type == "knowledge" and citation.score == 0.7
+  assert len(citation.snippet) == 240

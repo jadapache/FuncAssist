@@ -64,6 +64,7 @@ def _to_chunk(item: dict[str, Any], score: float | None) -> ContextChunk:
     text=str(item.get("text") or ""),
     metadata={
       "document_id": item.get("document_id"),
+      "chunk_index": item.get("index", 0),
       "tags": item.get("tags") or [],
       "uploaded_at": item.get("uploaded_at"),
     },

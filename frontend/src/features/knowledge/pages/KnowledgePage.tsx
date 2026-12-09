@@ -179,9 +179,13 @@ export const KnowledgePage = () => {
         fileInputRef.current.value = ''
       }
       await load()
-      toast.success(
-        `"${uploaded.document.filename}" procesado e indexado con ${uploaded.document.chunk_count} fragmentos en el motor RAG.`,
-      )
+      if (uploaded.document.duplicate) {
+        toast.info(`Ese contenido ya estaba en la base de conocimiento como "${uploaded.document.filename}".`)
+      } else {
+        toast.success(
+          `"${uploaded.document.filename}" (v${uploaded.document.version ?? 1}) procesado e indexado con ${uploaded.document.chunk_count} fragmentos en el motor RAG.`,
+        )
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Falló la carga del documento'
       toast.error(msg)
@@ -671,6 +675,7 @@ export const KnowledgePage = () => {
                         <Layers className="h-3 w-3 text-slate-400 shrink-0" />
                         <span>{doc.chunk_count} frags</span>
                       </span>
+                      {(doc.version ?? 1) > 1 && <span className="font-medium text-slate-600">v{doc.version}</span>}
                       <span>•</span>
                       <span className="flex items-center gap-1 font-medium text-slate-600">
                         <HardDrive className="h-3 w-3 text-slate-400 shrink-0" />
@@ -728,6 +733,7 @@ export const KnowledgePage = () => {
                           <Layers className="h-3 w-3 text-slate-400 shrink-0" />
                           <span>{doc.chunk_count} fragmentos indexados</span>
                         </span>
+                      {(doc.version ?? 1) > 1 && <span className="font-medium text-slate-600">v{doc.version}</span>}
                         <span>•</span>
                         <span className="flex items-center gap-1 font-medium text-slate-600">
                           <HardDrive className="h-3 w-3 text-slate-400 shrink-0" />
