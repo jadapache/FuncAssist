@@ -44,6 +44,9 @@ services:
       PBKDF2_SALT_FILE: /run/secrets/funcassist/pbkdf2_salt
       DATA_DIR: /app/data
       KNOWLEDGE_DATA_DIR: /app/knowledge_data
+      EMBEDDINGS_BASE_URL: ${EMBEDDINGS_BASE_URL:-http://embeddings:80}
+      EMBEDDINGS_MODEL: ${EMBEDDINGS_MODEL:-BAAI/bge-m3}
+      EMBEDDINGS_DIMENSION: ${EMBEDDINGS_DIMENSION:-1024}
       APP_VERSION: ${APP_VERSION:-latest}
       APP_BUILD_ID: ${APP_BUILD_ID:-}
       # External MCP endpoint (docs/AUTHENTIK_MCP.md). Empty keeps it off. With AUTHENTIK_PUBLIC_URL set, the
@@ -78,6 +81,14 @@ services:
     command: ["valkey-server", "--appendonly", "yes"]
     volumes: [valkey_data:/data]
     healthcheck: { test: ["CMD", "valkey-cli", "ping"], interval: 10s, timeout: 5s, retries: 5 }
+  embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    restart: unless-stopped
+    expose: ["80"]
+    environment:
+      MODEL_ID: ${EMBEDDINGS_MODEL:-BAAI/bge-m3}
+    volumes: [embeddings_data:/data]
+    healthcheck: { test: ["CMD", "curl", "-f", "http://127.0.0.1:80/health"], interval: 30s, timeout: 10s, start_period: 120s, retries: 5 }
   openbao:
     # Secret manager (MPL-2.0). Not published: reachable only on the internal network.
     image: openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
@@ -160,6 +171,7 @@ volumes:
   funcassist_knowledge:
   postgres_data:
   valkey_data:
+  embeddings_data:
   openbao_data:
   funcassist_secrets:
     driver: local

@@ -171,6 +171,7 @@ class ChatStream:
             "answer_clean": answer_clean,
             "assistant_message": outcome.assistant_message,
             "artifacts": outcome.artifacts,
+            "citations": self.cfg.run_info.get("citations") or [],
             "run_id": self.run_id,
             "conversation_id": self.conv_id,
             "route": self.cfg.run_info.get("route"),

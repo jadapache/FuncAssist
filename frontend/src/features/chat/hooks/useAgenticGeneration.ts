@@ -9,6 +9,7 @@ import type { EphemeralAttachmentDoc } from '../api/docAgentApi'
 import { useAgentRun } from './useAgentRun'
 import { isBrowserLlmError } from '../../ai/errors/browserLlmErrors'
 import type { AgentRunState } from '../types/agentEvents'
+import type { Citation } from '../../agentRuns/types/harness'
 import type { ChatPersistMessage, DocumentArtifact, ChatConversation, ChatAttachment } from './useChatPersistence'
 import type { Artifact } from '../../../types/artifacts'
 import type { CanonicalDocumentOperation } from '../../../features/document/agent/core/types'
@@ -445,6 +446,10 @@ export function useAgenticGeneration(opts: UseAgenticGenerationOptions): Generat
         const hasExplicitArtifacts = (res.artifacts && res.artifacts.length > 0) || candidateContent.includes('<artifact')
         const isChatIntent = resolution.isChatOnly || (detectedIntent === 'chat' && !hasExplicitArtifacts)
 
+        const responseCitations = Array.isArray((res as { citations?: unknown }).citations)
+          ? ((res as { citations?: Citation[] }).citations ?? [])
+          : undefined
+
         if (isChatIntent) {
           const rawChat = res.assistant_message || res.answer || candidateContent
           const cleanChat = rawChat.replace(/<\/?chat>/gi, '').trim()
@@ -453,6 +458,7 @@ export function useAgenticGeneration(opts: UseAgenticGenerationOptions): Generat
             role: 'assistant',
             content: cleanChat,
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            citations: responseCitations?.length ? responseCitations : undefined,
           }
 
           onUpdateConversation(
@@ -591,6 +597,7 @@ export function useAgenticGeneration(opts: UseAgenticGenerationOptions): Generat
           role: 'assistant',
           content: bubbleContent,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          citations: responseCitations?.length ? responseCitations : undefined,
         }
 
         onUpdateConversation(

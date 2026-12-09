@@ -117,6 +117,32 @@ export const ChatMessageList = ({
                         </div>
                       )}
 
+                      {/* Citations */}
+                      {m.citations && m.citations.length > 0 && (
+                        <div className="pt-1.5 flex flex-wrap gap-1.5" aria-label="Fuentes consultadas">
+                          {m.citations.map((cit, cIdx) => {
+                            const loc = cit.page
+                              ? `p. ${cit.page}`
+                              : cit.section
+                                ? cit.section
+                                : ''
+                            const ver = cit.document_version ? `v${cit.document_version}` : ''
+                            const meta = [ver, loc].filter(Boolean).join(' · ')
+                            return (
+                              <span
+                                key={`${cit.document_id}-${cit.chunk_id || cIdx}`}
+                                title={cit.snippet || cit.title}
+                                className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 border border-slate-200"
+                              >
+                                <FileText className="h-3 w-3 text-[#002777] shrink-0" />
+                                <span className="truncate max-w-[180px]">{cit.title || cit.document_id}</span>
+                                {meta && <span className="text-slate-400">({meta})</span>}
+                              </span>
+                            )
+                          })}
+                        </div>
+                      )}
+
                       {/* Action buttons under assistant message */}
                       <div className="flex items-center gap-1 pt-1 opacity-0 group-hover:opacity-100 transition-opacity">
                         <button

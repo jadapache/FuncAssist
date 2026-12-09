@@ -50,8 +50,8 @@ class FakePGCursor:
       self._last_result = []
       return
 
-    if "information_schema.columns" in q:
-      self._last_result = [{"udt_name": "vector"}]
+    if "information_schema.columns" in q or "pg_attribute" in q:
+      self._last_result = [{"udt_name": "vector", "typmod": 1024}]
       return
 
     if "INSERT INTO db_meta" in q:

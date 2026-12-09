@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.context.embeddings import embed_query
 from app.context.knowledge import (
   get_chunks_for_documents,
   load_chunks,
@@ -14,12 +15,27 @@ from app.context.knowledge import (
 from app.context.models import ContextChunk, SourceType
 from app.context.scope import GENERAL_ONLY, KnowledgeScope
 
+_RRF_K = 60
+
 
 def chunks_from_documents(
   document_ids: list[str], *, max_chunks: int = 48, scope: KnowledgeScope = GENERAL_ONLY
 ) -> list[ContextChunk]:
   rows = get_chunks_for_documents(document_ids, max_chunks=max_chunks, scope=scope)
   return [_to_chunk(item, score=None) for item in rows]
+
+
+def _rrf_merge(ranked_lists: list[list[dict[str, Any]]], top_k: int) -> list[dict[str, Any]]:
+  """Reciprocal Rank Fusion across multiple ranked chunk lists."""
+  scores: dict[str, float] = {}
+  by_id: dict[str, dict[str, Any]] = {}
+  for results in ranked_lists:
+    for rank, item in enumerate(results, start=1):
+      cid = str(item.get("id"))
+      by_id.setdefault(cid, item)
+      scores[cid] = scores.get(cid, 0.0) + 1.0 / (_RRF_K + rank)
+  ordered = sorted(scores.items(), key=lambda pair: pair[1], reverse=True)[:top_k]
+  return [{**by_id[cid], "score": round(score, 6)} for cid, score in ordered]
 
 
 def search_knowledge(
@@ -30,22 +46,29 @@ def search_knowledge(
   query_vector: list[float] | None = None,
   scope: KnowledgeScope = GENERAL_ONLY,
 ) -> list[ContextChunk]:
-  # 1. If vector is provided, perform vector similarity search
-  if query_vector:
-    vector_results = search_chunks_vector(query_vector, top_k=top_k, tags=tags, scope=scope)
-    if vector_results:
-      return [_to_chunk(item, score=item.get("score")) for item in vector_results]
-
-  # 2. Try PostgreSQL FTS (Spanish tsvector / ranking)
-  fts_results = search_chunks_fts(query, top_k=top_k, tags=tags, scope=scope)
-  if fts_results:
-    return [_to_chunk(item, score=item.get("score")) for item in fts_results]
-
-  # 3. Fall back to trigram / ILIKE search in PostgreSQL (acronyms, IDs, English terms)
-  if not query.strip():
+  if not query.strip() and not query_vector:
     return [_to_chunk(item, score=None) for item in _filter_by_tags(load_chunks(scope), tags)[:top_k]]
-  trigram_results = search_chunks_trigram(query, top_k=top_k, tags=tags, scope=scope)
-  return [_to_chunk(item, score=item.get("score")) for item in trigram_results]
+
+  vector = query_vector if query_vector is not None else embed_query(query)
+  ranked_lists: list[list[dict[str, Any]]] = []
+  if vector:
+    vec_hits = search_chunks_vector(vector, top_k=top_k, tags=tags, scope=scope)
+    if vec_hits:
+      ranked_lists.append(vec_hits)
+
+  if query.strip():
+    fts_hits = search_chunks_fts(query, top_k=top_k, tags=tags, scope=scope)
+    if fts_hits:
+      ranked_lists.append(fts_hits)
+    trigram_hits = search_chunks_trigram(query, top_k=top_k, tags=tags, scope=scope)
+    if trigram_hits:
+      ranked_lists.append(trigram_hits)
+
+  if not ranked_lists:
+    return []
+  if len(ranked_lists) == 1:
+    return [_to_chunk(item, score=item.get("score")) for item in ranked_lists[0][:top_k]]
+  return [_to_chunk(item, score=item.get("score")) for item in _rrf_merge(ranked_lists, top_k)]
 
 
 def _filter_by_tags(chunks: list[dict[str, Any]], tags: list[str] | None) -> list[dict[str, Any]]:

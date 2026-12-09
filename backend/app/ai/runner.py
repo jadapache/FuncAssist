@@ -890,6 +890,8 @@ async def _prepare_chat(cfg: AgenticChatConfig) -> _ChatPrep:
     fast = _FastProviderResolver(cfg, provider)
 
     context_docs_text, used_sources = _collect_context(bundle, upload_chunks, cfg.attached_docs)
+    if bundle and not bundle.is_empty:
+        cfg.run_info["citations"] = [c.model_dump(mode="json") for c in bundle.citations()]
     budgets = await _chat_budgets(cfg, provider, sys_prompt)
     context_docs_text = await _condense_context(cfg, context_docs_text, budgets, fast)
 

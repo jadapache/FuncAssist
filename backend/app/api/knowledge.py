@@ -16,6 +16,7 @@ from app.context.knowledge import (
   index_document,
   ingest_document,
   register_document,
+  reindex_all_documents,
   list_documents,
 )
 from app.context.knowledge_migration import (
@@ -286,6 +287,19 @@ async def rebuild_index() -> dict[str, Any]:
   """Rebuild the PostgreSQL full-text search index. Use after detecting search anomalies."""
   count = rebuild_fts_index()
   return {"ok": True, "chunks_reindexed": count}
+
+
+@router.post("/admin/reindex-all")
+async def reindex_all(
+  background: BackgroundTasks,
+  project_id: str | None = None,
+  current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+  """Reindex all documents (or one project) in the background, e.g. after changing embeddings model."""
+  if current_user.get("role") != "admin":
+    raise HTTPException(status_code=403, detail="Solo un administrador puede reindexar toda la base.")
+  background.add_task(reindex_all_documents, project_id=project_id)
+  return {"ok": True, "status": "queued", "project_id": project_id}
 
 
 @router.post("/admin/export-json")

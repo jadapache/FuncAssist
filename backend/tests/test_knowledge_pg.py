@@ -7,10 +7,11 @@ from urllib.parse import quote
 import pytest
 
 from app.context import knowledge, knowledge_migration
+from app.core.settings import get_settings
 
 pytestmark = pytest.mark.skipif(not os.environ.get("TEST_DATABASE_URL"), reason="TEST_DATABASE_URL is not set")
 
-DIM = 1536
+DIM = 1024
 
 
 def _vector(*head):
@@ -26,6 +27,7 @@ def kn(tmp_path, monkeypatch):
   with psycopg.connect(base, autocommit=True) as admin:
     admin.execute("CREATE EXTENSION IF NOT EXISTS vector")
     admin.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+    admin.execute("DROP TABLE IF EXISTS public.chunks, public.documents, public.db_meta CASCADE")
     admin.execute(f"CREATE SCHEMA {schema}")
   options = quote(f"-csearch_path={schema},public", safe="")
   monkeypatch.setenv("DATABASE_URL", f"{base}?options={options}")
@@ -34,7 +36,9 @@ def kn(tmp_path, monkeypatch):
   monkeypatch.setattr(knowledge_migration, "KNOWLEDGE_DIR", tmp_path / "kb")
   monkeypatch.setattr(knowledge, "_SCHEMA_INITIALIZED", False)
   monkeypatch.setattr(knowledge, "_PGVECTOR_AVAILABLE", None)
+  get_settings.cache_clear()
   yield knowledge
+  get_settings.cache_clear()
   with psycopg.connect(base, autocommit=True) as admin:
     admin.execute(f"DROP SCHEMA {schema} CASCADE")
 
@@ -92,7 +96,9 @@ def test_fts_matches_ignoring_accents_and_ranks_by_relevance(kn):
   hits = kn.search_chunks_fts("cancion pescador")
   assert [h["filename"] for h in hits] == ["a.txt"]
   assert isinstance(hits[0]["score"], float) and hits[0]["score"] > 0
-  assert set(hits[0]) == {"id", "document_id", "filename", "tags", "index", "text", "uploaded_at", "score"}
+  assert set(hits[0]) == {
+    "id", "document_id", "filename", "tags", "index", "text", "uploaded_at", "project_id", "page", "section", "score",
+  }
 
 
 def test_fts_falls_back_to_a_plain_query_when_the_web_query_matches_nothing(kn):
@@ -107,9 +113,9 @@ def test_fts_without_matches_returns_nothing(kn):
 
 def test_fts_filters_by_tag_case_insensitively_and_applies_top_k_after_filtering(kn):
   for i in range(3):
-    _ingest(kn, f"n{i}.txt", "informe anual", tags=["otro"])
-  _ingest(kn, "t1.txt", "informe anual", tags=["Legal"])
-  _ingest(kn, "t2.txt", "informe anual", tags=["legal"])
+    _ingest(kn, f"n{i}.txt", f"informe anual {i}", tags=["otro"])
+  _ingest(kn, "t1.txt", "informe anual cuatro", tags=["Legal"])
+  _ingest(kn, "t2.txt", "informe anual cinco", tags=["legal"])
   hits = kn.search_chunks_fts("informe", top_k=2, tags=["LEGAL"])
   assert sorted(h["filename"] for h in hits) == ["t1.txt", "t2.txt"]
   assert len(kn.search_chunks_fts("informe", top_k=3)) == 3
@@ -182,8 +188,8 @@ def test_trigram_search_finds_acronyms_and_ids_the_spanish_index_misses(kn):
 
 
 def test_trigram_search_filters_by_tag_and_caps_results(kn):
-  _ingest(kn, "a.txt", "ticket ACME-4821", tags=["Legal"])
-  _ingest(kn, "b.txt", "ticket ACME-4821", tags=["otro"])
+  _ingest(kn, "a.txt", "ticket ACME-4821 alfa", tags=["Legal"])
+  _ingest(kn, "b.txt", "ticket ACME-4821 beta", tags=["otro"])
   assert [h["filename"] for h in kn.search_chunks_trigram("ACME-4821", tags=["legal"])] == ["a.txt"]
   assert len(kn.search_chunks_trigram("ACME-4821", top_k=1)) == 1
 
@@ -218,7 +224,7 @@ def test_status_without_configuration_explains_why(kn, monkeypatch):
 
 
 def test_status_reports_a_failed_connection(kn, monkeypatch, caplog):
-  monkeypatch.setenv("DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/none")
+  monkeypatch.setenv("DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/none?connect_timeout=1")
   status = kn.get_db_status()
   assert status["connected"] is False and status["error"].startswith("Error al conectar")
   assert (status["host"], status["database"]) == ("127.0.0.1", "none")
@@ -362,7 +368,7 @@ def test_schema_is_created_once_and_reused(kn):
 
 
 def test_startup_survives_an_unreachable_database(kn, monkeypatch, caplog):
-  monkeypatch.setenv("DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/none")
+  monkeypatch.setenv("DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/none?connect_timeout=1")
   kn.ensure_knowledge_dirs()
   assert any("Could not connect to PostgreSQL" in r.getMessage() for r in caplog.records)
 
@@ -381,7 +387,7 @@ class _Cursor:
       raise RuntimeError("not available")
 
   def fetchone(self):
-    return {"udt_name": "jsonb"}
+    return {"udt_name": "jsonb", "typmod": -1}
 
 
 class _Connection:
@@ -460,7 +466,7 @@ def test_an_existing_vector_column_keeps_its_embeddings(kn):
 
 def test_failed_column_repair_only_warns(monkeypatch, caplog):
   monkeypatch.setattr(knowledge, "_PGVECTOR_AVAILABLE", True)
-  conn = _Connection(failing=("information_schema",))
+  conn = _Connection(failing=("pg_attribute",))
   knowledge._init_vector_column(conn)
   assert any("Could not migrate chunks embedding column" in r.getMessage() for r in caplog.records)
   assert conn.log[-1] == "rollback"
@@ -585,7 +591,7 @@ def test_integrity_reports_a_failing_check(kn, monkeypatch):
 
 
 def test_integrity_of_an_unreachable_database_reports_the_connection_error(kn, monkeypatch):
-  monkeypatch.setenv("DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/none")
+  monkeypatch.setenv("DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/none?connect_timeout=1")
   result = knowledge_migration.verify_integrity()
   assert result["ok"] is False and result["details"][0].startswith("Error de conexión a PostgreSQL: Error al conectar")
 

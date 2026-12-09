@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import type { Artifact } from '../../../types/artifacts'
+import type { Citation } from '../../agentRuns/types/harness'
 import { draftsApi } from '../../document/api/draftsApi'
 import { chatSessionsApi } from '../api/chatSessionsApi'
 
@@ -33,6 +34,7 @@ export interface ChatPersistMessage {
   timestamp: string
   thinkingSteps?: ThinkingStep[]
   attachments?: ChatAttachment[]
+  citations?: Citation[]
 }
 
 export interface ThinkingStep {

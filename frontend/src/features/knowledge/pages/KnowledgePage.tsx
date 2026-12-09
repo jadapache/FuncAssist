@@ -83,6 +83,9 @@ export const KnowledgePage = () => {
   // Filter & Pagination State
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedTagFilter, setSelectedTagFilter] = useState('all')
+  const [sourceFilter, setSourceFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [onlyLatestVersion, setOnlyLatestVersion] = useState(false)
   // 'all' = everything the user can read, 'general' = shared documents, otherwise a project id.
   const [projectFilter, setProjectFilter] = useState('all')
   const [projects, setProjects] = useState<Project[]>([])
@@ -276,6 +279,16 @@ export const KnowledgePage = () => {
     return Array.from(tagsSet)
   }, [documents])
 
+  const latestVersions = useMemo(() => {
+    const maxByKey = new Map<string, number>()
+    documents.forEach((doc) => {
+      const key = `${doc.project_id || 'general'}::${doc.filename}`
+      const v = doc.version ?? 1
+      if (v > (maxByKey.get(key) ?? 0)) maxByKey.set(key, v)
+    })
+    return maxByKey
+  }, [documents])
+
   // Filtered & Paginated Documents
   const filteredDocuments = useMemo(() => {
     return documents.filter((doc) => {
@@ -293,9 +306,18 @@ export const KnowledgePage = () => {
         projectFilter === 'all' ||
         (projectFilter === 'general' ? !doc.project_id : doc.project_id === projectFilter)
 
-      return matchesSearch && matchesTag && matchesProject
+      const docSource = doc.source_type || 'upload'
+      const matchesSource = sourceFilter === 'all' || docSource === sourceFilter
+
+      const docStatus = doc.index_status || 'indexed'
+      const matchesStatus = statusFilter === 'all' || docStatus === statusFilter
+
+      const key = `${doc.project_id || 'general'}::${doc.filename}`
+      const matchesVersion = !onlyLatestVersion || (doc.version ?? 1) === (latestVersions.get(key) ?? 1)
+
+      return matchesSearch && matchesTag && matchesProject && matchesSource && matchesStatus && matchesVersion
     })
-  }, [documents, searchQuery, selectedTagFilter, projectFilter])
+  }, [documents, searchQuery, selectedTagFilter, projectFilter, sourceFilter, statusFilter, onlyLatestVersion, latestVersions])
 
   const totalPages = Math.max(1, Math.ceil(filteredDocuments.length / itemsPerPage))
 
@@ -626,6 +648,43 @@ export const KnowledgePage = () => {
                 </select>
               </div>
             )}
+
+            {/* Source, Status & Version Filters */}
+            <select
+              aria-label="Filtrar por origen"
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+              className="pl-3 pr-8 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium focus:bg-white focus:ring-2 focus:ring-[#002777] outline-hidden cursor-pointer"
+            >
+              <option value="all">Todos los orígenes</option>
+              <option value="upload">Subida manual</option>
+              <option value="jira">Jira</option>
+              <option value="github">GitHub</option>
+              <option value="gitlab">GitLab</option>
+            </select>
+
+            <select
+              aria-label="Filtrar por estado"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="pl-3 pr-8 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium focus:bg-white focus:ring-2 focus:ring-[#002777] outline-hidden cursor-pointer"
+            >
+              <option value="all">Todos los estados</option>
+              <option value="indexed">Indexados</option>
+              <option value="pending">Pendientes</option>
+              <option value="indexing">Indexando</option>
+              <option value="failed">Con error</option>
+            </select>
+
+            <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium cursor-pointer">
+              <input
+                type="checkbox"
+                checked={onlyLatestVersion}
+                onChange={(e) => setOnlyLatestVersion(e.target.checked)}
+                className="rounded text-[#002777] focus:ring-[#002777]"
+              />
+              <span>Solo última versión</span>
+            </label>
 
             {/* View Mode Toggle */}
             <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200">
