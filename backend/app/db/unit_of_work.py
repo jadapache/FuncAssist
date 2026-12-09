@@ -16,6 +16,7 @@ from app.db.repositories.history_repository import (
 from app.db.repositories.integration_repository import IntegrationRepository
 from app.db.repositories.mcp_server_repository import McpServerRepository
 from app.db.repositories.organization_repository import OrganizationRepository
+from app.db.repositories.project_repository import ProjectRepository
 from app.db.repositories.secret_repository import UserSecretRepository
 from app.db.repositories.settings_repository import SettingsRepository
 from app.db.repositories.template_repository import AITemplateRepository
@@ -53,6 +54,7 @@ class AsyncUnitOfWork:
     self.users = UserRepository(self.session)
     self.mcp_servers = McpServerRepository(self.session)
     self.organizations = OrganizationRepository(self.session)
+    self.projects = ProjectRepository(self.session)
     self.chat = ChatRepository(self.session)
     self.standups = StandupRepository(self.session)
     self.prds = PRDRepository(self.session)

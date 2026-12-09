@@ -56,7 +56,7 @@ async def test_search_knowledge_permissions(monkeypatch):
 @pytest.mark.asyncio
 async def test_read_document_permissions(monkeypatch):
   monkeypatch.setattr(reg, "chunks_from_documents",
-                      lambda ids: [] if ids == ["empty"] else [SimpleNamespace(text="x" * 1500)] * 4)
+                      lambda ids, **_: [] if ids == ["empty"] else [SimpleNamespace(text="x" * 1500)] * 4)
   ctx = ToolContext(allowed_document_ids=["d1", "empty"])
   assert await reg._read_document({}, ctx) == "[Error]: document_id requerido"
   assert "no disponible" in await reg._read_document({"document_id": "other"}, ctx)

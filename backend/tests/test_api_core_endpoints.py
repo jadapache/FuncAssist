@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from app.context.scope import EVERYTHING, GENERAL_ONLY, KnowledgeScope
 from app.api import auth, deps, drafts, history, knowledge, settings as settings_api, user
 
 
@@ -271,16 +272,20 @@ class TestHistoryAPI:
 class TestKnowledgeAPI:
   @pytest.fixture(autouse=True)
   def fakes(self, monkeypatch, tmp_path):
-    def ingest(filename, raw, tags, created_by=None):
+    def ingest(filename, raw, tags, created_by=None, project_id=None):
       if filename.startswith("bad"):
         raise ValueError("formato no soportado")
       return {"filename": filename, "size": len(raw), "tags": tags}
 
     monkeypatch.setattr(knowledge, "ingest_document", ingest)
-    monkeypatch.setattr(knowledge, "list_documents", lambda: [{"id": "k1"}])
+    monkeypatch.setattr(knowledge, "list_documents", lambda scope: [{"id": "k1"}])
     self.deleted = []
     monkeypatch.setattr(knowledge, "delete_document", lambda did: self.deleted.append(did) or True)
-    docs = {"k1": {"id": "k1", "created_by": "u-author"}, "legacy": {"id": "legacy", "created_by": None}}
+    docs = {
+      "k1": {"id": "k1", "created_by": "u-author"},
+      "legacy": {"id": "legacy", "created_by": None},
+      "secret": {"id": "secret", "created_by": "u-author", "project_id": "p-other"},
+    }
     monkeypatch.setattr(knowledge, "get_document", docs.get)
     self.user = {"id": "u-author", "role": "user"}
     monkeypatch.setattr(knowledge, "get_knowledge_base_dir", lambda: tmp_path)
@@ -290,10 +295,11 @@ class TestKnowledgeAPI:
     self.status = {"host": "db", "is_postgres": True, "connected": True, "engine": "postgresql", "doc_count": 2}
     monkeypatch.setattr(knowledge, "get_db_status", lambda: dict(self.status))
     self.tmp = tmp_path
-    self.c = _client(knowledge.router, {deps.get_current_user: self.user})
+    self.c = self._as(self.user)
 
   def _as(self, user):
-    return _client(knowledge.router, {deps.get_current_user: user})
+    scope = EVERYTHING if user.get("role") == "admin" else KnowledgeScope(frozenset({"p-mine"}))
+    return _client(knowledge.router, {deps.get_current_user: user, knowledge.knowledge_scope: scope})
 
   def test_list_and_delete(self):
     assert self.c.get("/api/knowledge/documents").json() == {"documents": [{"id": "k1"}]}
@@ -308,6 +314,16 @@ class TestKnowledgeAPI:
     admin = self._as({"id": "u-admin", "role": "admin"})
     assert admin.delete("/api/knowledge/documents/legacy").json() == {"ok": True}
     assert self.deleted == ["legacy"]
+
+  def test_documents_of_other_projects_do_not_exist_for_non_members(self):
+    assert self.c.delete("/api/knowledge/documents/secret").status_code == 404
+    assert self._as({"id": "u-admin", "role": "admin"}).delete("/api/knowledge/documents/secret").status_code == 200
+
+  def test_upload_only_to_general_or_own_projects(self):
+    ok = self.c.post("/api/knowledge/documents", files={"file": ("a.md", b"x")}, data={"project_id": "p-mine"})
+    assert ok.status_code == 200
+    denied = self.c.post("/api/knowledge/documents", files={"file": ("a.md", b"x")}, data={"project_id": "p-other"})
+    assert denied.status_code == 403
 
   def test_upload_single(self):
     r = self.c.post("/api/knowledge/documents", files={"file": ("a.md", b"abc")}, data={"tags": "x, ,y"})
@@ -328,10 +344,13 @@ class TestKnowledgeAPI:
     assert r.status_code == 400 and r.json()["detail"] == "e.md: empty"
 
   def test_retrieve(self, monkeypatch):
-    am = AsyncMock(return_value=SimpleNamespace(model_dump=lambda: {"chunks": []}))
+    am = AsyncMock(return_value=SimpleNamespace(model_dump=lambda: {"chunks": []}, citations=lambda: []))
     monkeypatch.setattr(knowledge, "assemble_context", am)
-    assert self.c.post("/api/knowledge/retrieve", json={"query": "q"}).json() == {"chunks": []}
-    am.assert_awaited_once_with(query="q", sources=["knowledge"], top_k=8)
+    assert self.c.post("/api/knowledge/retrieve", json={"query": "q"}).json() == {"chunks": [], "citations": []}
+    am.assert_awaited_once_with(query="q", sources=["knowledge"], top_k=8, scope=KnowledgeScope(frozenset({"p-mine"})))
+    am.reset_mock()
+    self.c.post("/api/knowledge/retrieve", json={"query": "q", "project_id": "p-other"})
+    assert am.await_args.kwargs["scope"] == GENERAL_ONLY
     assert self.c.post("/api/knowledge/retrieve", json={"query": ""}).status_code == 422
 
   def test_status_and_path(self):

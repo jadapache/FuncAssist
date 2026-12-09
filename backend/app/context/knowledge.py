@@ -3,9 +3,10 @@
 Public API:
   - ingest_document(filename, raw, tags, embedding) -> dict
   - delete_document(document_id) -> bool
-  - list_documents() -> list[dict]
-  - load_chunks() -> list[dict]
-  - get_chunks_for_documents(doc_ids) -> list[dict]
+  Every read takes a KnowledgeScope (app.context.scope); the default is general documents only.
+  - list_documents(scope) -> list[dict]
+  - load_chunks(scope) -> list[dict]
+  - get_chunks_for_documents(doc_ids, scope=...) -> list[dict]
   - search_chunks_fts(query, top_k, tags) -> list[dict]
   - search_chunks_vector(query_vector, top_k, tags) -> list[dict]
   - search_chunks_trigram(query, top_k, tags) -> list[dict]
@@ -29,6 +30,7 @@ from pathlib import Path
 from typing import Any, Generator
 
 from app.ai.injection import detect_injection
+from app.context.scope import GENERAL_ONLY, SCOPE_SQL, KnowledgeScope
 from app.core.settings import KNOWLEDGE_DATA_DIR, ensure_local_dirs, get_settings
 
 logger = logging.getLogger(__name__)
@@ -221,6 +223,7 @@ _TRACEABILITY_COLUMNS = (
   "embedding_model TEXT",
   "embedding_dimension INTEGER",
   "index_status TEXT NOT NULL DEFAULT 'indexed'",
+  "project_id VARCHAR(36)",
 )
 
 
@@ -229,6 +232,10 @@ def _init_traceability_columns(conn) -> None:
   try:
     for column in _TRACEABILITY_COLUMNS:
       cur.execute(f"ALTER TABLE documents ADD COLUMN IF NOT EXISTS {column};")
+    # Chunks repeat their document's project so searches filter without a join. NULL = general.
+    cur.execute("ALTER TABLE chunks ADD COLUMN IF NOT EXISTS project_id VARCHAR(36);")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_chunks_project ON chunks(project_id);")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project_id);")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_documents_checksum ON documents(checksum);")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_documents_filename ON documents(filename);")
     conn.commit()
@@ -403,12 +410,16 @@ def ingest_document(
   embeddings: list[list[float]] | None = None,
   created_by: str | None = None,
   embedding_model: str | None = None,
+  project_id: str | None = None,
 ) -> dict[str, Any]:
-  """Store and index a document. Identical bytes are not stored twice: the existing document is
-  returned with `duplicate=True`. A new file with the name of an existing one becomes its next version."""
+  """Store and index a document in a project (None = general, shared with everyone).
+
+  Within the same project, identical bytes are not stored twice: the existing document is returned
+  with `duplicate=True`, and a new file with the name of an existing one becomes its next version.
+  The caller must have checked that the user may write to `project_id`."""
   ensure_knowledge_dirs()
   checksum = hashlib.sha256(raw).hexdigest()
-  existing = find_document_by_checksum(checksum)
+  existing = find_document_by_checksum(checksum, project_id=project_id)
   if existing:
     return {**existing, "duplicate": True}
   text = extract_text(filename, raw)
@@ -438,23 +449,26 @@ def ingest_document(
   embedding_dimension = len(embeddings[0]) if embeddings else None
   with _db() as conn:
     cur = conn.cursor()
-    cur.execute("SELECT MAX(version) AS v FROM documents WHERE filename = %s", (filename,))
+    cur.execute(
+      "SELECT MAX(version) AS v FROM documents WHERE filename = %s AND project_id IS NOT DISTINCT FROM %s",
+      (filename, project_id),
+    )
     row = cur.fetchone()
     version = int((row or {}).get("v") or 0) + 1
     cur.execute(
       """INSERT INTO documents
              (id, filename, stored_as, tags, chunk_count, char_count, uploaded_at,
-              created_by, checksum, version, embedding_model, embedding_dimension)
-             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+              created_by, checksum, version, embedding_model, embedding_dimension, project_id)
+             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
       (doc_id, filename, stored_name, json.dumps(tags_clean), len(pieces), len(text), now,
-       created_by, checksum, version, embedding_model, embedding_dimension),
+       created_by, checksum, version, embedding_model, embedding_dimension, project_id),
     )
     for i, piece in enumerate(pieces):
       chunk_emb = embeddings[i] if embeddings and i < len(embeddings) else None
       cur.execute(
         """INSERT INTO chunks
-               (chunk_id, document_id, filename, tags, chunk_index, text, embedding, uploaded_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+               (chunk_id, document_id, filename, tags, chunk_index, text, embedding, uploaded_at, project_id)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
         (
           f"{doc_id}:{i}",
           doc_id,
@@ -464,6 +478,7 @@ def ingest_document(
           piece,
           chunk_emb,
           now,
+          project_id,
         ),
       )
 
@@ -480,14 +495,18 @@ def ingest_document(
     "version": version,
     "source_type": "upload",
     "index_status": "indexed",
+    "project_id": project_id,
     "duplicate": False,
   }
 
 
-def find_document_by_checksum(checksum: str) -> dict[str, Any] | None:
+def find_document_by_checksum(checksum: str, *, project_id: str | None = None) -> dict[str, Any] | None:
   with _db() as conn:
     cur = conn.cursor()
-    cur.execute("SELECT * FROM documents WHERE checksum = %s ORDER BY uploaded_at LIMIT 1", (checksum,))
+    cur.execute(
+      "SELECT * FROM documents WHERE checksum = %s AND project_id IS NOT DISTINCT FROM %s ORDER BY uploaded_at LIMIT 1",
+      (checksum, project_id),
+    )
     row = cur.fetchone()
   return _document_dict(row) if row else None
 
@@ -533,6 +552,7 @@ def _chunk_dict(row: dict[str, Any], *, scored: bool = False) -> dict[str, Any]:
     "index": row["chunk_index"],
     "text": row["text"],
     "uploaded_at": _timestamp(row["uploaded_at"]),
+    "project_id": row.get("project_id"),
   }
   if scored:
     chunk["score"] = float(row["score"])
@@ -555,39 +575,43 @@ def _document_dict(row: dict[str, Any]) -> dict[str, Any]:
     "source_uri": row.get("source_uri"),
     "embedding_model": row.get("embedding_model"),
     "index_status": row.get("index_status") or "indexed",
+    "project_id": row.get("project_id"),
   }
 
 
-def list_documents() -> list[dict[str, Any]]:
+def list_documents(scope: KnowledgeScope = GENERAL_ONLY) -> list[dict[str, Any]]:
   ensure_knowledge_dirs()
   with _db() as conn:
     cur = conn.cursor()
-    cur.execute("SELECT * FROM documents ORDER BY uploaded_at DESC")
+    cur.execute(f"SELECT * FROM documents WHERE {SCOPE_SQL} ORDER BY uploaded_at DESC", scope.sql_params())
     rows = cur.fetchall()
   return [_document_dict(row) for row in rows]
 
 
-_CHUNK_COLUMNS = "chunk_id, document_id, filename, tags, chunk_index, text, uploaded_at"
+_CHUNK_COLUMNS = "chunk_id, document_id, filename, tags, chunk_index, text, uploaded_at, project_id"
 
 
-def load_chunks() -> list[dict[str, Any]]:
+def load_chunks(scope: KnowledgeScope = GENERAL_ONLY) -> list[dict[str, Any]]:
   ensure_knowledge_dirs()
   with _db() as conn:
     cur = conn.cursor()
-    cur.execute(f"SELECT {_CHUNK_COLUMNS} FROM chunks ORDER BY document_id, chunk_index")
+    cur.execute(f"SELECT {_CHUNK_COLUMNS} FROM chunks WHERE {SCOPE_SQL} ORDER BY document_id, chunk_index", scope.sql_params())
     rows = cur.fetchall()
   return [_chunk_dict(row) for row in rows]
 
 
-def get_chunks_for_documents(document_ids: list[str], *, max_chunks: int = 48) -> list[dict[str, Any]]:
+def get_chunks_for_documents(
+  document_ids: list[str], *, max_chunks: int = 48, scope: KnowledgeScope = GENERAL_ONLY
+) -> list[dict[str, Any]]:
   if not document_ids:
     return []
   ensure_knowledge_dirs()
   with _db() as conn:
     cur = conn.cursor()
     cur.execute(
-      f"SELECT {_CHUNK_COLUMNS} FROM chunks WHERE document_id = ANY(%s) ORDER BY document_id, chunk_index LIMIT %s",
-      (document_ids, max_chunks),
+      f"""SELECT {_CHUNK_COLUMNS} FROM chunks WHERE document_id = ANY(%(ids)s) AND {SCOPE_SQL}
+          ORDER BY document_id, chunk_index LIMIT %(limit)s""",
+      {"ids": document_ids, "limit": max_chunks, **scope.sql_params()},
     )
     rows = cur.fetchall()
   return [_chunk_dict(row) for row in rows]
@@ -625,33 +649,36 @@ def _search_chunks(fetch, *, top_k: int, tags: list[str] | None, failure: str, n
 
 _FTS_SQL = """SELECT {columns}, ts_rank_cd(tsv, {tsquery}('spanish', %(query)s)) AS score
   FROM chunks
-  WHERE tsv @@ {tsquery}('spanish', %(query)s)
+  WHERE tsv @@ {tsquery}('spanish', %(query)s) AND {scope}
   ORDER BY score DESC
   LIMIT %(limit)s"""
 
 
-def _fts_rows(cur, query: str, limit: int) -> list[dict[str, Any]]:
+def _fts_rows(cur, query: str, limit: int, scope: KnowledgeScope) -> list[dict[str, Any]]:
   """Web-style syntax first; a plain query when that matches nothing (e.g. a lone negated term)."""
+  params = {"query": query, "limit": limit, **scope.sql_params()}
   for tsquery in ("websearch_to_tsquery", "plainto_tsquery"):
-    cur.execute(_FTS_SQL.format(columns=_CHUNK_COLUMNS, tsquery=tsquery), {"query": query, "limit": limit})
+    cur.execute(_FTS_SQL.format(columns=_CHUNK_COLUMNS, tsquery=tsquery, scope=SCOPE_SQL), params)
     rows = cur.fetchall()
     if rows:
       return rows
   return []
 
 
-def search_chunks_fts(query: str, *, top_k: int = 8, tags: list[str] | None = None) -> list[dict[str, Any]]:
+def search_chunks_fts(
+  query: str, *, top_k: int = 8, tags: list[str] | None = None, scope: KnowledgeScope = GENERAL_ONLY
+) -> list[dict[str, Any]]:
   """Full-Text Search with ranking and Spanish diacritics support via PostgreSQL tsvector."""
   ensure_knowledge_dirs()
   if not query.strip():
-    return _with_any_tag(load_chunks(), tags, top_k)
+    return _with_any_tag(load_chunks(scope), tags, top_k)
   limit = _search_limit(top_k, tags)
-  return _search_chunks(lambda cur: _fts_rows(cur, query, limit), top_k=top_k, tags=tags, failure="PostgreSQL FTS error: %s")
+  return _search_chunks(lambda cur: _fts_rows(cur, query, limit, scope), top_k=top_k, tags=tags, failure="PostgreSQL FTS error: %s")
 
 
 _VECTOR_SQL = f"""SELECT {_CHUNK_COLUMNS}, 1 - (embedding <=> %(vector)s::vector) AS score
   FROM chunks
-  WHERE embedding IS NOT NULL
+  WHERE embedding IS NOT NULL AND {SCOPE_SQL}
   ORDER BY embedding <=> %(vector)s::vector ASC
   LIMIT %(limit)s"""
 
@@ -661,11 +688,13 @@ def _query_rows(cur, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
   return cur.fetchall()
 
 
-def search_chunks_vector(query_vector: list[float], *, top_k: int = 8, tags: list[str] | None = None) -> list[dict[str, Any]]:
+def search_chunks_vector(
+  query_vector: list[float], *, top_k: int = 8, tags: list[str] | None = None, scope: KnowledgeScope = GENERAL_ONLY
+) -> list[dict[str, Any]]:
   """Vector similarity search (cosine distance) using PostgreSQL pgvector."""
   if not is_postgres_configured() or not query_vector:
     return []
-  params = {"vector": query_vector, "limit": _search_limit(top_k, tags)}
+  params = {"vector": query_vector, "limit": _search_limit(top_k, tags), **scope.sql_params()}
   return _search_chunks(
     lambda cur: _query_rows(cur, _VECTOR_SQL, params),
     top_k=top_k, tags=tags, failure="Vector search query failed: %s", needs_vector=True,
@@ -674,19 +703,21 @@ def search_chunks_vector(query_vector: list[float], *, top_k: int = 8, tags: lis
 
 _TRIGRAM_SQL = f"""SELECT {_CHUNK_COLUMNS}, word_similarity(%(query)s, text) AS score
   FROM chunks
-  WHERE %(query)s <%% text
+  WHERE %(query)s <%% text AND {SCOPE_SQL}
   ORDER BY score DESC
   LIMIT %(limit)s"""
 
 
-def search_chunks_trigram(query: str, *, top_k: int = 8, tags: list[str] | None = None) -> list[dict[str, Any]]:
+def search_chunks_trigram(
+  query: str, *, top_k: int = 8, tags: list[str] | None = None, scope: KnowledgeScope = GENERAL_ONLY
+) -> list[dict[str, Any]]:
   """Fuzzy lexical search via pg_trgm word similarity.
 
   Catches terms the Spanish tsvector misses, such as acronyms, IDs and English words.
   """
   if not is_postgres_configured() or not query.strip():
     return []
-  params = {"query": query, "limit": _search_limit(top_k, tags)}
+  params = {"query": query, "limit": _search_limit(top_k, tags), **scope.sql_params()}
   return _search_chunks(
     lambda cur: _query_rows(cur, _TRIGRAM_SQL, params),
     top_k=top_k, tags=tags, failure="Trigram search query failed: %s",

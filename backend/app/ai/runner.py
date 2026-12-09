@@ -49,7 +49,7 @@ from app.ai.templates import get_prompt, get_rubric, rubric_to_text
 from app.ai.tools.registry import ToolContext
 from app.context.models import ContextChunk
 from app.context.retrieval import chunks_from_documents
-from app.context.service import assemble_context
+from app.context.service import assemble_context, knowledge_scope_for
 
 logger = logging.getLogger(__name__)
 
@@ -268,10 +268,12 @@ def _refusal(reason: str, bundle: Any = None) -> dict[str, Any]:
     return refusal
 
 
-async def _load_document_chunks(document_ids: list[str] | None) -> list[ContextChunk]:
+async def _load_document_chunks(document_ids: list[str] | None, user_id: str | None = None) -> list[ContextChunk]:
+    """Chunks of the attached documents the user can read (project documents need membership)."""
     if not document_ids:
         return []
-    return await asyncio.to_thread(chunks_from_documents, document_ids)
+    scope = await knowledge_scope_for(user_id)
+    return await asyncio.to_thread(chunks_from_documents, document_ids, scope=scope)
 
 
 def _merge_upload_chunks(bundle: Any, upload_chunks: list[ContextChunk]) -> None:
@@ -356,7 +358,7 @@ async def _prepare_grounded_context(
     # Fetch context bundle and document chunks concurrently
     bundle, upload_chunks = await asyncio.gather(
         assemble_context(query=query, sources=allowed, user_id=user_id),
-        _load_document_chunks(document_ids),
+        _load_document_chunks(document_ids, user_id),
     )
     _merge_upload_chunks(bundle, upload_chunks)
 
@@ -876,7 +878,7 @@ async def _prepare_chat(cfg: AgenticChatConfig) -> _ChatPrep:
     allowed = list(cfg.sources or [])
     bundle, upload_chunks, base_prompt, provider = await asyncio.gather(
         _assemble_bundle(cfg, allowed),
-        _load_document_chunks(cfg.document_ids),
+        _load_document_chunks(cfg.document_ids, cfg.user_id),
         _build_base_system_prompt(cfg.intent, cfg.feature),
         _resolve_main_provider(cfg),
     )

@@ -588,3 +588,29 @@ def test_integrity_of_an_unreachable_database_reports_the_connection_error(kn, m
   monkeypatch.setenv("DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/none")
   result = knowledge_migration.verify_integrity()
   assert result["ok"] is False and result["details"][0].startswith("Error de conexión a PostgreSQL: Error al conectar")
+
+
+def test_project_scope_filters_every_search(kn):
+  from app.context.scope import EVERYTHING, GENERAL_ONLY, KnowledgeScope
+
+  _ingest(kn, "general.txt", "arquitectura general ABC-123", embeddings=[_vector(1.0)])
+  kn.ingest_document(filename="alfa.txt", raw=b"arquitectura alfa ABC-123", project_id="p-alfa", embeddings=[_vector(1.0)])
+  kn.ingest_document(filename="beta.txt", raw=b"arquitectura beta ABC-123", project_id="p-beta", embeddings=[_vector(1.0)])
+  alfa = KnowledgeScope(frozenset({"p-alfa"}))
+
+  def names(rows):
+    return sorted(r["filename"] for r in rows)
+
+  assert names(kn.search_chunks_fts("arquitectura", scope=alfa)) == ["alfa.txt", "general.txt"]
+  assert names(kn.search_chunks_trigram("ABC-123", scope=alfa)) == ["alfa.txt", "general.txt"]
+  assert names(kn.search_chunks_vector(_vector(1.0), scope=alfa)) == ["alfa.txt", "general.txt"]
+  assert names(kn.search_chunks_fts("arquitectura")) == ["general.txt"]
+  assert names(kn.list_documents(GENERAL_ONLY)) == ["general.txt"]
+  assert names(kn.list_documents(EVERYTHING)) == ["alfa.txt", "beta.txt", "general.txt"]
+
+
+def test_traceability_columns_are_added_to_an_existing_table(kn):
+  doc = _ingest(kn, "a.txt", "hola")
+  kn._SCHEMA_INITIALIZED = False  # a second startup must not fail or lose data
+  stored = kn.get_document(doc["id"])
+  assert stored["version"] == 1 and stored["checksum"] == doc["checksum"] and stored["project_id"] is None

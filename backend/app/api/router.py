@@ -9,6 +9,7 @@ from app.api import (
   knowledge,
   mcp_clients,
   mcp_servers,
+  projects,
   me,
   settings as settings_api,
   transcription,
@@ -36,6 +37,7 @@ api_router.include_router(mcp_clients.router)
 api_router.include_router(mcp_clients.connections_router)
 api_router.include_router(settings_api.router)
 api_router.include_router(knowledge.router)
+api_router.include_router(projects.router)
 api_router.include_router(history.router)
 api_router.include_router(document_agent.router)
 api_router.include_router(drafts.router)

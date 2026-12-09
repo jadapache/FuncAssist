@@ -21,6 +21,7 @@ from app.context.knowledge_migration import (
   rebuild_fts_index,
   verify_integrity,
 )
+from app.context.scope import KnowledgeScope, scope_for_user
 from app.context.service import assemble_context
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,20 @@ class RetrieveRequest(BaseModel):
   query: str = Field(min_length=1)
   sources: list[str] = Field(default_factory=lambda: ["knowledge"])
   top_k: int = 8
+  project_id: str | None = None
+
+
+async def knowledge_scope(current_user: dict[str, Any] = Depends(get_current_user)) -> KnowledgeScope:
+  """What the current user can read: general documents plus their projects (all, for admins)."""
+  return await scope_for_user(current_user)
+
+
+def _writable_project(scope: KnowledgeScope, project_id: str | None) -> str | None:
+  """The project a document goes to; anyone writes to general, members to their own projects."""
+  project_id = (project_id or "").strip() or None
+  if project_id and not scope.allows(project_id):
+    raise HTTPException(status_code=403, detail="No perteneces a ese proyecto.")
+  return project_id
 
 
 class KnowledgeBasePathRequest(BaseModel):
@@ -43,8 +58,12 @@ class KnowledgeBasePathRequest(BaseModel):
 
 
 @router.get("/documents")
-async def get_documents() -> dict[str, Any]:
-  return {"documents": list_documents()}
+async def get_documents(
+  project_id: str | None = None,
+  scope: KnowledgeScope = Depends(knowledge_scope),
+) -> dict[str, Any]:
+  """General documents plus the user's projects; with `project_id`, general plus that project."""
+  return {"documents": list_documents(scope.narrowed_to(project_id) if project_id else scope)}
 
 
 def _split_tags(tags: str) -> list[str]:
@@ -65,11 +84,14 @@ def can_delete_document(user: dict[str, Any], document: dict[str, Any]) -> bool:
 
 
 def _ingest_or_reason(
-  file: UploadFile, raw: bytes, tags: list[str], user: dict[str, Any]
+  file: UploadFile, raw: bytes, tags: list[str], user: dict[str, Any], project_id: str | None = None
 ) -> tuple[dict[str, Any] | None, str | None]:
   """The ingested document, or the reason it was rejected."""
   try:
-    return ingest_document(filename=file.filename, raw=raw, tags=tags, created_by=_user_id(user)), None
+    entry = ingest_document(
+      filename=file.filename, raw=raw, tags=tags, created_by=_user_id(user), project_id=project_id
+    )
+    return entry, None
   except ValueError as exc:
     return None, str(exc)
 
@@ -78,12 +100,15 @@ def _ingest_or_reason(
 async def upload_document(
   file: UploadFile = File(...),
   tags: str = Form(default=""),
+  project_id: str = Form(default=""),
   current_user: dict[str, Any] = Depends(get_current_user),
+  scope: KnowledgeScope = Depends(knowledge_scope),
 ) -> dict[str, Any]:
+  target = _writable_project(scope, project_id)
   raw = await file.read()
   if not raw:
     raise HTTPException(status_code=400, detail="Empty file")
-  entry, error = _ingest_or_reason(file, raw, _split_tags(tags), current_user)
+  entry, error = _ingest_or_reason(file, raw, _split_tags(tags), current_user, target)
   if error:
     raise HTTPException(status_code=400, detail=error)
   return {"document": entry}
@@ -93,8 +118,11 @@ async def upload_document(
 async def upload_documents_batch(
   files: list[UploadFile] = File(...),
   tags: str = Form(default=""),
+  project_id: str = Form(default=""),
   current_user: dict[str, Any] = Depends(get_current_user),
+  scope: KnowledgeScope = Depends(knowledge_scope),
 ) -> dict[str, Any]:
+  target = _writable_project(scope, project_id)
   if not files:
     raise HTTPException(status_code=400, detail="At least one file is required.")
   tag_list = _split_tags(tags)
@@ -102,7 +130,7 @@ async def upload_documents_batch(
   errors: list[str] = []
   for file in files:
     raw = await file.read()
-    entry, error = _ingest_or_reason(file, raw, tag_list, current_user) if raw else (None, "empty")
+    entry, error = _ingest_or_reason(file, raw, tag_list, current_user, target) if raw else (None, "empty")
     if error:
       errors.append(f"{file.filename}: {error}")
     else:
@@ -116,9 +144,11 @@ async def upload_documents_batch(
 async def remove_document(
   document_id: str,
   current_user: dict[str, Any] = Depends(get_current_user),
+  scope: KnowledgeScope = Depends(knowledge_scope),
 ) -> dict[str, Any]:
   document = get_document(document_id)
-  if not document:
+  # A document of a project the user cannot read does not exist for them.
+  if not document or not scope.allows(document.get("project_id")):
     raise HTTPException(status_code=404, detail="Document not found")
   if not can_delete_document(current_user, document):
     raise HTTPException(status_code=403, detail="Solo el autor o un administrador puede eliminar este documento.")
@@ -127,8 +157,9 @@ async def remove_document(
 
 
 @router.post("/retrieve")
-async def retrieve(body: RetrieveRequest) -> dict[str, Any]:
-  bundle = await assemble_context(query=body.query, sources=body.sources, top_k=body.top_k)
+async def retrieve(body: RetrieveRequest, scope: KnowledgeScope = Depends(knowledge_scope)) -> dict[str, Any]:
+  narrowed = scope.narrowed_to(body.project_id) if body.project_id else scope
+  bundle = await assemble_context(query=body.query, sources=body.sources, top_k=body.top_k, scope=narrowed)
   return {**bundle.model_dump(), "citations": [c.model_dump() for c in bundle.citations()]}
 
 

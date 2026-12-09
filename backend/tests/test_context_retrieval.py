@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.context import retrieval
+from app.context.scope import GENERAL_ONLY
 
 
 def row(cid="1", **extra):
@@ -40,7 +41,7 @@ def test_vector_hit_short_circuits(calls):
   calls.install(vector=[row("v")], fts=[row("f")])
   out = retrieval.search_knowledge("q", query_vector=[0.1, 0.2], top_k=3, tags=["A"])
   assert [c.id for c in out] == ["v"] and [c[0] for c in calls] == ["vector"]
-  assert calls[0][2] == {"top_k": 3, "tags": ["A"]}
+  assert calls[0][2] == {"top_k": 3, "tags": ["A"], "scope": GENERAL_ONLY}
   assert out[0].title == "spec.pdf#chunk-3" and out[0].score == 0.5 and out[0].metadata["document_id"] == "d1"
 
 

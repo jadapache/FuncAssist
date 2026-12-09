@@ -51,7 +51,7 @@ class FakeGit:
 def reg(monkeypatch):
   items = {}
   monkeypatch.setattr(service.registry, "get", lambda name: items[name])
-  monkeypatch.setattr(service, "search_knowledge", lambda q, top_k=8: [])
+  monkeypatch.setattr(service, "search_knowledge", lambda q, top_k=8, scope=None: [])
   return items
 
 
@@ -125,22 +125,22 @@ def kchunk(cid, score):
 @pytest.mark.asyncio
 async def test_knowledge_hits_sorted_by_score_and_capped(reg, monkeypatch):
   hits = [kchunk("low", 0.1), kchunk("none", None), kchunk("high", 0.9)]
-  monkeypatch.setattr(service, "search_knowledge", lambda q, top_k=8: hits)
+  monkeypatch.setattr(service, "search_knowledge", lambda q, top_k=8, scope=None: hits)
   bundle = await service.assemble_context(query="q", sources=["knowledge"])
   assert [c.id for c in bundle.chunks] == ["high", "low", "none"] and bundle.used_sources == ["knowledge"]
 
   many = [kchunk(f"c{i}", i / 100) for i in range(40)]
-  monkeypatch.setattr(service, "search_knowledge", lambda q, top_k=8: many)
+  monkeypatch.setattr(service, "search_knowledge", lambda q, top_k=8, scope=None: many)
   assert len((await service.assemble_context(query="q", sources=["knowledge"], top_k=2)).chunks) == 24
   assert len((await service.assemble_context(query="q", sources=["knowledge"], top_k=10)).chunks) == 30
 
 
 @pytest.mark.asyncio
 async def test_knowledge_missing_reasons(reg, monkeypatch):
-  monkeypatch.setattr("app.context.knowledge.list_documents", lambda: [])
+  monkeypatch.setattr("app.context.knowledge.list_documents", lambda scope=None: [])
   bundle = await service.assemble_context(query="q", sources=["knowledge"])
   assert bundle.missing_sources == ["knowledge (no documents uploaded)"] and bundle.is_empty
-  monkeypatch.setattr("app.context.knowledge.list_documents", lambda: [{"id": "d"}])
+  monkeypatch.setattr("app.context.knowledge.list_documents", lambda scope=None: [{"id": "d"}])
   bundle = await service.assemble_context(query="q", sources=["knowledge", ""])
   assert bundle.missing_sources == ["knowledge (no matching chunks)"]
 

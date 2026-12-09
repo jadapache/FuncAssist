@@ -156,7 +156,7 @@ def grounded(monkeypatch):
   monkeypatch.setattr(runner, "get_rubric", get_rubric)
   monkeypatch.setattr(runner, "rubric_to_text", lambda r: "RUB")
   monkeypatch.setattr(runner, "assemble_context", assemble)
-  monkeypatch.setattr(runner, "chunks_from_documents", lambda ids: state.uploads)
+  monkeypatch.setattr(runner, "chunks_from_documents", lambda ids, **_: state.uploads)
   monkeypatch.setattr(runner, "calculate_input_budget", lambda *a: state.budget)
   return state
 
@@ -366,7 +366,7 @@ def chat(monkeypatch, logs):
 
   monkeypatch.setattr(runner, "resolve_provider", resolve)
   monkeypatch.setattr(runner, "assemble_context", assemble)
-  monkeypatch.setattr(runner, "chunks_from_documents", lambda ids: state.uploads)
+  monkeypatch.setattr(runner, "chunks_from_documents", lambda ids, **_: state.uploads)
   monkeypatch.setattr(runner, "get_prompt", get_prompt)
   monkeypatch.setattr(runner, "calculate_input_budget", lambda *a: state.budget)
   monkeypatch.setattr(runner, "map_reduce_condense_context", condense)

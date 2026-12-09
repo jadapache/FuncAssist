@@ -12,10 +12,14 @@ from app.context.knowledge import (
   search_chunks_vector,
 )
 from app.context.models import ContextChunk, SourceType
+from app.context.scope import GENERAL_ONLY, KnowledgeScope
 
 
-def chunks_from_documents(document_ids: list[str], *, max_chunks: int = 48) -> list[ContextChunk]:
-  return [_to_chunk(item, score=None) for item in get_chunks_for_documents(document_ids, max_chunks=max_chunks)]
+def chunks_from_documents(
+  document_ids: list[str], *, max_chunks: int = 48, scope: KnowledgeScope = GENERAL_ONLY
+) -> list[ContextChunk]:
+  rows = get_chunks_for_documents(document_ids, max_chunks=max_chunks, scope=scope)
+  return [_to_chunk(item, score=None) for item in rows]
 
 
 def search_knowledge(
@@ -24,22 +28,23 @@ def search_knowledge(
   top_k: int = 8,
   tags: list[str] | None = None,
   query_vector: list[float] | None = None,
+  scope: KnowledgeScope = GENERAL_ONLY,
 ) -> list[ContextChunk]:
   # 1. If vector is provided, perform vector similarity search
   if query_vector:
-    vector_results = search_chunks_vector(query_vector, top_k=top_k, tags=tags)
+    vector_results = search_chunks_vector(query_vector, top_k=top_k, tags=tags, scope=scope)
     if vector_results:
       return [_to_chunk(item, score=item.get("score")) for item in vector_results]
 
   # 2. Try PostgreSQL FTS (Spanish tsvector / ranking)
-  fts_results = search_chunks_fts(query, top_k=top_k, tags=tags)
+  fts_results = search_chunks_fts(query, top_k=top_k, tags=tags, scope=scope)
   if fts_results:
     return [_to_chunk(item, score=item.get("score")) for item in fts_results]
 
   # 3. Fall back to trigram / ILIKE search in PostgreSQL (acronyms, IDs, English terms)
   if not query.strip():
-    return [_to_chunk(item, score=None) for item in _filter_by_tags(load_chunks(), tags)[:top_k]]
-  trigram_results = search_chunks_trigram(query, top_k=top_k, tags=tags)
+    return [_to_chunk(item, score=None) for item in _filter_by_tags(load_chunks(scope), tags)[:top_k]]
+  trigram_results = search_chunks_trigram(query, top_k=top_k, tags=tags, scope=scope)
   return [_to_chunk(item, score=item.get("score")) for item in trigram_results]
 
 
@@ -65,6 +70,7 @@ def _to_chunk(item: dict[str, Any], score: float | None) -> ContextChunk:
     metadata={
       "document_id": item.get("document_id"),
       "chunk_index": item.get("index", 0),
+      "project_id": item.get("project_id"),
       "tags": item.get("tags") or [],
       "uploaded_at": item.get("uploaded_at"),
     },

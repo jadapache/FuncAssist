@@ -168,6 +168,59 @@ class OrganizationMemberModel(Base):
     }
 
 
+class ProjectModel(Base):
+  """A work project. Its knowledge documents are visible only to its members (and admins)."""
+
+  __tablename__ = "projects"
+
+  id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+  key: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+  name: Mapped[str] = mapped_column(String(200), nullable=False)
+  description: Mapped[str] = mapped_column(Text, default="")
+  archived: Mapped[bool] = mapped_column(Boolean, default=False)
+  created_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+  created_at: Mapped[Optional[datetime]] = mapped_column(
+    DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+  )
+
+  def to_dict(self) -> Dict[str, Any]:
+    return {
+      "id": self.id,
+      "key": self.key,
+      "name": self.name,
+      "description": self.description or "",
+      "archived": bool(self.archived),
+      "created_by": self.created_by,
+      "created_at": _iso(self.created_at),
+    }
+
+
+class ProjectMemberModel(Base):
+  __tablename__ = "project_members"
+  __table_args__ = (UniqueConstraint("project_id", "user_id", name="uq_project_members_project_user"),)
+
+  id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+  project_id: Mapped[str] = mapped_column(
+    String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+  )
+  user_id: Mapped[str] = mapped_column(
+    String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+  )
+  role: Mapped[str] = mapped_column(String(20), default="editor")
+  created_at: Mapped[Optional[datetime]] = mapped_column(
+    DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+  )
+
+  def to_dict(self) -> Dict[str, Any]:
+    return {
+      "id": self.id,
+      "project_id": self.project_id,
+      "user_id": self.user_id,
+      "role": self.role,
+      "created_at": _iso(self.created_at),
+    }
+
+
 class UserSecretModel(Base):
   __tablename__ = "user_secrets"
 

@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from app.context.scope import EVERYTHING
 from app.context.knowledge import (
   KNOWLEDGE_DIR,
   _db,
@@ -150,8 +151,9 @@ def export_to_json(output_dir: Path | None = None) -> tuple[Path, Path]:
   manifest_out = base / "manifest.export.json"
   chunks_out = base / "chunks.export.json"
 
-  docs = list_documents()
-  chunks = load_chunks()
+  # Backups cover every project.
+  docs = list_documents(EVERYTHING)
+  chunks = load_chunks(EVERYTHING)
 
   manifest_out.write_text(json.dumps(docs, indent=2, ensure_ascii=False), encoding="utf-8")
   chunks_out.write_text(json.dumps(chunks, indent=2, ensure_ascii=False), encoding="utf-8")

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from app.context.retrieval import chunks_from_documents
-from app.context.service import assemble_context
+from app.context.service import assemble_context, knowledge_scope_for
 
 
 @dataclass
@@ -104,7 +104,8 @@ async def _read_document(args: dict[str, Any], ctx: ToolContext) -> str:
     # Knowledge chunks carry no owner, so only documents attached to this request are readable.
     if doc_id not in ctx.allowed_document_ids:
         return "[Error]: Documento no disponible en esta conversación."
-    chunks = await asyncio.to_thread(chunks_from_documents, [doc_id])
+    scope = await knowledge_scope_for(ctx.user_id)
+    chunks = await asyncio.to_thread(chunks_from_documents, [doc_id], scope=scope)
     if not chunks:
         return f"[Resultado]: Documento {doc_id} no contiene texto o no fue encontrado."
     content = "\n".join(c.text for c in chunks[:3])

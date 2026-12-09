@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 from app.context.models import ContextBundle, ContextChunk, SourceType
 from app.context.retrieval import search_knowledge
+from app.context.scope import GENERAL_ONLY, KnowledgeScope, resolve_knowledge_scope
 from app.integrations.registry import registry
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -153,15 +157,26 @@ async def _collect_repositories(found: _Collected, name: str, no_selection: str,
 # --- Knowledge --------------------------------------------------------------------------------
 
 
-def _collect_knowledge(found: _Collected, query: str, top_k: int) -> None:
-  hits = search_knowledge(query, top_k=top_k)
+async def knowledge_scope_for(user_id: str | None, project_id: str | None = None) -> KnowledgeScope:
+  """The user's readable knowledge, narrowed to one project when asked. Fails closed: if the
+  memberships cannot be loaded, only general documents are searched."""
+  try:
+    scope = await resolve_knowledge_scope(user_id)
+  except Exception as exc:
+    logger.warning("knowledge_scope_unavailable user=%s error=%s", user_id, exc)
+    scope = GENERAL_ONLY
+  return scope.narrowed_to(project_id) if project_id else scope
+
+
+def _collect_knowledge(found: _Collected, query: str, top_k: int, scope: KnowledgeScope) -> None:
+  hits = search_knowledge(query, top_k=top_k, scope=scope)
   if hits:
     found.used.append("knowledge")
     found.chunks.extend(hits)
     return
   from app.context.knowledge import list_documents
 
-  reason = "no matching chunks" if list_documents() else "no documents uploaded"
+  reason = "no matching chunks" if list_documents(scope) else "no documents uploaded"
   found.missing.append(f"knowledge ({reason})")
 
 
@@ -171,7 +186,11 @@ async def assemble_context(
   sources: Iterable[str],
   top_k: int = 8,
   user_id: str | None = None,
+  project_id: str | None = None,
+  scope: KnowledgeScope | None = None,
 ) -> ContextBundle:
+  """Gather context from the requested sources. Knowledge covers the general documents plus the
+  projects `user_id` can read (narrowed to `project_id` when given); pass `scope` to override."""
   requested = {source.strip().lower() for source in sources if source}
   found = _Collected()
   if "jira" in requested:
@@ -181,7 +200,9 @@ async def assemble_context(
   if "gitlab" in requested:
     await _collect_repositories(found, "gitlab", "no projects selected", _gitlab_chunks)
   if "knowledge" in requested:
-    _collect_knowledge(found, query, top_k)
+    if scope is None:
+      scope = await knowledge_scope_for(user_id, project_id)
+    _collect_knowledge(found, query, top_k, scope)
 
   # Prefer higher relevance scores first, then live items
   found.chunks.sort(key=lambda item: item.score if item.score is not None else 0.0, reverse=True)

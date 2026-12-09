@@ -90,14 +90,10 @@ def test_run_transitions():
 
 # --- permissions ------------------------------------------------------------
 
-def test_non_member_is_denied_everything_but_shared_knowledge():
+def test_non_member_is_denied_everything_in_the_project():
+  # General knowledge is readable by everyone through KnowledgeScope; project knowledge is not.
   for action in Action:
-    assert authorize(ctx(), action).allowed is (action == Action.KNOWLEDGE_READ)
-
-
-def test_knowledge_is_readable_across_organizations():
-  assert authorize(ctx(), Action.KNOWLEDGE_READ, organization_id="org-b").allowed
-  assert not authorize(ctx(org_role="owner"), Action.KNOWLEDGE_WRITE, organization_id="org-b").allowed
+    assert not authorize(ctx(), action).allowed
 
 
 def test_cross_organization_is_denied_even_for_org_owner():

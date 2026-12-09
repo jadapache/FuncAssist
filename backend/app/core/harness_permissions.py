@@ -4,7 +4,8 @@ The backend decides; the model never does. `authorize` is a pure function over a
 `ProjectContext` so it can be tested exhaustively and reused by every endpoint and tool.
 
 Rules:
-- Reading the knowledge base is open to every authenticated user (shared context).
+- Actions here are about one project. General knowledge (no project) is readable by everyone and
+  is handled by app.context.scope, not by this matrix.
 - A request for another organization is always denied.
 - Organization owners/admins act as project owners inside their own organization.
 - Otherwise the project role decides; a user without a project role gets nothing.
@@ -54,10 +55,6 @@ MATRIX: dict[Action, frozenset[ProjectRole]] = {
   Action.TOOL_MUTATE: frozenset({_E, _O}),
 }
 
-# The knowledge base is shared by design: every authenticated user reads all of it,
-# whatever their organization or project. Writing and deleting stay restricted.
-SHARED_ACTIONS: frozenset[Action] = frozenset({Action.KNOWLEDGE_READ})
-
 _TOOL_ACTION = {
   ToolRisk.READ: Action.TOOL_READ,
   ToolRisk.PROPOSE: Action.TOOL_PROPOSE,
@@ -80,8 +77,6 @@ def effective_project_role(ctx: ProjectContext) -> ProjectRole | None:
 
 def authorize(ctx: ProjectContext, action: Action, *, organization_id: str | None = None) -> Decision:
   """Decide whether `ctx` may perform `action`, optionally on a resource of `organization_id`."""
-  if action in SHARED_ACTIONS:
-    return Decision(True)
   if organization_id is not None and organization_id != ctx.organization_id:
     return Decision(False, reason="cross_organization")
   role = effective_project_role(ctx)

@@ -29,6 +29,15 @@ class FakePGCursor:
   def execute(self, query: str, params=None):
     q = query.strip()
     p = params or ()
+    self._run(q, p)
+    if isinstance(p, dict) and "scope_all" in p and not p["scope_all"]:
+      # Mirror SCOPE_SQL: general rows plus the listed projects.
+      allowed = set(p["scope_projects"])
+      self._last_result = [
+        row for row in self._last_result if row.get("project_id") is None or row.get("project_id") in allowed
+      ]
+
+  def _run(self, q: str, p):
 
     # Extension / Table / Index setup
     if (
@@ -59,8 +68,9 @@ class FakePGCursor:
       return
 
     if "INSERT INTO documents" in q:
-      doc_id, fn, stored_as, tags, chunk_count, char_count, up_at, by, checksum, version, model, dim = p
+      doc_id, fn, stored_as, tags, chunk_count, char_count, up_at, by, checksum, version, model, dim, project = p
       self.storage["documents"][doc_id] = {
+        "project_id": project,
         "created_by": by,
         "checksum": checksum,
         "version": version,
@@ -78,8 +88,9 @@ class FakePGCursor:
       return
 
     if "INSERT INTO chunks" in q:
-      chunk_id, doc_id, fn, tags, idx, text, emb, up_at = p
+      chunk_id, doc_id, fn, tags, idx, text, emb, up_at, project = p
       self.storage["chunks"].append({
+        "project_id": project,
         "chunk_id": chunk_id,
         "document_id": doc_id,
         "filename": fn,
@@ -105,12 +116,14 @@ class FakePGCursor:
       return
 
     if "SELECT MAX(version) AS v FROM documents WHERE filename" in q:
-      versions = [d["version"] for d in self.storage["documents"].values() if d["filename"] == p[0]]
+      versions = [d["version"] for d in self.storage["documents"].values() if d["filename"] == p[0] and d["project_id"] == p[1]]
       self._last_result = [{"v": max(versions) if versions else None}]
       return
 
     if "SELECT * FROM documents WHERE checksum" in q:
-      self._last_result = [d for d in self.storage["documents"].values() if d.get("checksum") == p[0]][:1]
+      self._last_result = [
+        d for d in self.storage["documents"].values() if d.get("checksum") == p[0] and d["project_id"] == p[1]
+      ][:1]
       return
 
     if "SELECT * FROM documents WHERE id" in q:
@@ -118,7 +131,7 @@ class FakePGCursor:
       self._last_result = [doc] if doc else []
       return
 
-    if "SELECT * FROM documents" in q:
+    if "SELECT * FROM documents WHERE" in q and "scope_all" in q:
       docs = list(self.storage["documents"].values())
       self._last_result = sorted(docs, key=lambda d: str(d["uploaded_at"]), reverse=True)
       return
@@ -179,7 +192,7 @@ class FakePGCursor:
         return
 
       if "document_id = ANY" in q:
-        doc_ids = set(p[0])
+        doc_ids = set(p["ids"] if isinstance(p, dict) else p[0])
         matched = [c for c in self.storage["chunks"] if c["document_id"] in doc_ids]
         self._last_result = matched
         return
@@ -403,3 +416,49 @@ def test_same_name_with_new_content_becomes_the_next_version(mock_postgres_db):
   assert v1["checksum"] != v2["checksum"] and len(v2["checksum"]) == 64
   stored = get_document(v2["id"])
   assert stored["version"] == 2 and stored["created_by"] == "u1" and stored["index_status"] == "indexed"
+
+
+# --- project isolation ------------------------------------------------------------
+
+
+@pytest.fixture
+def three_documents(mock_postgres_db):
+  ingest_document(filename="general.txt", raw=b"arquitectura compartida modernizacion", created_by="u1")
+  ingest_document(filename="alfa.txt", raw=b"arquitectura del proyecto alfa", created_by="u1", project_id="p-alfa")
+  ingest_document(filename="beta.txt", raw=b"arquitectura del proyecto beta", created_by="u2", project_id="p-beta")
+  return mock_postgres_db
+
+
+def _names(rows):
+  return sorted(row["filename"] for row in rows)
+
+
+def test_searches_only_return_general_and_member_projects(three_documents):
+  from app.context.knowledge import list_documents, load_chunks
+  from app.context.scope import EVERYTHING, GENERAL_ONLY, KnowledgeScope
+
+  alfa = KnowledgeScope(frozenset({"p-alfa"}))
+  assert _names(search_chunks_fts("arquitectura", scope=alfa)) == ["alfa.txt", "general.txt"]
+  assert _names(search_chunks_fts("arquitectura")) == ["general.txt"]  # default: general only
+  assert _names(list_documents(alfa)) == ["alfa.txt", "general.txt"]
+  assert _names(load_chunks(GENERAL_ONLY)) == ["general.txt"]
+  assert _names(list_documents(EVERYTHING)) == ["alfa.txt", "beta.txt", "general.txt"]
+
+
+def test_retrieval_and_citations_respect_the_scope(three_documents):
+  from app.context.retrieval import chunks_from_documents, search_knowledge
+  from app.context.scope import KnowledgeScope
+
+  beta = KnowledgeScope(frozenset({"p-beta"}))
+  assert sorted(c.source_label for c in search_knowledge("arquitectura", scope=beta)) == ["beta.txt", "general.txt"]
+  alfa_id = next(d["id"] for d in three_documents["documents"].values() if d["project_id"] == "p-alfa")
+  assert chunks_from_documents([alfa_id], scope=beta) == []
+  assert [c.metadata["project_id"] for c in chunks_from_documents([alfa_id], scope=KnowledgeScope(frozenset({"p-alfa"})))] == ["p-alfa"]
+
+
+def test_duplicates_and_versions_are_counted_per_project(mock_postgres_db):
+  general = ingest_document(filename="req.txt", raw=b"mismo contenido")
+  in_project = ingest_document(filename="req.txt", raw=b"mismo contenido", project_id="p-alfa")
+  # Same bytes in another project is a new document: a duplicate answer would leak the other one.
+  assert in_project["duplicate"] is False and in_project["id"] != general["id"]
+  assert (general["version"], in_project["version"]) == (1, 1)

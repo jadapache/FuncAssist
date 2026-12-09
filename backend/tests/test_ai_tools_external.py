@@ -199,7 +199,7 @@ async def test_call_times_out(custom_tool, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_call_cannot_reach_other_users_data(monkeypatch):
-  monkeypatch.setattr(reg, "chunks_from_documents", lambda ids: (_ for _ in ()).throw(AssertionError("read")))
+  monkeypatch.setattr(reg, "chunks_from_documents", lambda ids, **_: (_ for _ in ()).throw(AssertionError("read")))
   ctx = ToolContext(user_id="u", allowed_document_ids=["mine"])
   res = await ext.call_external_tool("read_document", {"document_id": "someone-elses"}, ctx, SCOPES, INTERNAL)
   assert "no disponible" in res.text  # the handler clamps ids to the context, the executor does not widen it
