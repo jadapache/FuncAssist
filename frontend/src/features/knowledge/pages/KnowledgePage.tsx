@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react'
 import { api, type KnowledgeDocument } from '../../../api/client'
+import { projectsApi, type Project } from '../../projects/api/projectsApi'
 import { ConfirmationModal, PageHeader } from '../../../components/common'
 import { KnowledgeDocsSkeleton } from '../../../components/common/Skeleton'
 import { useToast } from '../../../context/ToastContext'
@@ -82,6 +83,11 @@ export const KnowledgePage = () => {
   // Filter & Pagination State
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedTagFilter, setSelectedTagFilter] = useState('all')
+  // 'all' = everything the user can read, 'general' = shared documents, otherwise a project id.
+  const [projectFilter, setProjectFilter] = useState('all')
+  const [projects, setProjects] = useState<Project[]>([])
+  // Where new uploads go: '' = general knowledge base, otherwise a project the user belongs to.
+  const [uploadProjectId, setUploadProjectId] = useState('')
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
   const [currentPage, setCurrentPage] = useState(1)
   const itemsPerPage = viewMode === 'grid' ? 6 : 8
@@ -112,6 +118,15 @@ export const KnowledgePage = () => {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    projectsApi
+      .listProjects()
+      .then((data) => setProjects((data.projects || []).filter((p) => !p.archived)))
+      .catch(() => setProjects([]))
+  }, [])
+
+  const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, `${p.key} · ${p.name}`])), [projects])
 
   // Drag & Drop Handlers
   const handleDragOver = (e: React.DragEvent) => {
@@ -171,7 +186,7 @@ export const KnowledgePage = () => {
     setBusy(true)
     try {
       const allTags = selectedTags.join(',')
-      const uploaded = await api.uploadDocument(selectedFile, allTags)
+      const uploaded = await api.uploadDocument(selectedFile, allTags, uploadProjectId)
 
       // Clean up state safely
       setSelectedFile(null)
@@ -254,9 +269,13 @@ export const KnowledgePage = () => {
         selectedTagFilter === 'all' ||
         (doc.tags || []).map((t) => t.toLowerCase()).includes(selectedTagFilter.toLowerCase())
 
-      return matchesSearch && matchesTag
+      const matchesProject =
+        projectFilter === 'all' ||
+        (projectFilter === 'general' ? !doc.project_id : doc.project_id === projectFilter)
+
+      return matchesSearch && matchesTag && matchesProject
     })
-  }, [documents, searchQuery, selectedTagFilter])
+  }, [documents, searchQuery, selectedTagFilter, projectFilter])
 
   const totalPages = Math.max(1, Math.ceil(filteredDocuments.length / itemsPerPage))
 
@@ -268,7 +287,7 @@ export const KnowledgePage = () => {
   // Reset page if search filter changes
   useEffect(() => {
     setCurrentPage(1)
-  }, [searchQuery, selectedTagFilter, viewMode])
+  }, [searchQuery, selectedTagFilter, projectFilter, viewMode])
 
   return (
     <div className="flex flex-col min-h-full font-sans">
@@ -393,6 +412,28 @@ export const KnowledgePage = () => {
             </div>
           )}
         </div>
+
+        {/* Upload target: general knowledge or one of the user's projects */}
+        {projects.length > 0 && (
+          <div className="space-y-1.5 pt-1">
+            <label htmlFor="upload-project" className="text-xs font-bold text-slate-700">
+              Destino del documento
+            </label>
+            <select
+              id="upload-project"
+              value={uploadProjectId}
+              onChange={(e) => setUploadProjectId(e.target.value)}
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium focus:bg-white focus:ring-2 focus:ring-[#002777] outline-hidden cursor-pointer"
+            >
+              <option value="">Conocimiento general (visible para todos)</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.key} · {p.name} (solo miembros)
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {/* Tags & Processing Controls */}
         <div className="space-y-3 pt-1">
@@ -527,6 +568,26 @@ export const KnowledgePage = () => {
                 </button>
               )}
             </div>
+
+            {/* Project Filter Dropdown */}
+            {projects.length > 0 && (
+              <div className="relative">
+                <select
+                  aria-label="Filtrar por proyecto"
+                  value={projectFilter}
+                  onChange={(e) => setProjectFilter(e.target.value)}
+                  className="pl-3 pr-8 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium focus:bg-white focus:ring-2 focus:ring-[#002777] outline-hidden cursor-pointer"
+                >
+                  <option value="all">Todos los proyectos</option>
+                  <option value="general">Solo conocimiento general</option>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.key} · {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* Tag Filter Dropdown */}
             {allAvailableDocTags.length > 0 && (
@@ -676,6 +737,11 @@ export const KnowledgePage = () => {
                         <span>{doc.chunk_count} frags</span>
                       </span>
                       {(doc.version ?? 1) > 1 && <span className="font-medium text-slate-600">v{doc.version}</span>}
+                      {doc.project_id && (
+                        <span className="rounded-md bg-blue-50 px-1.5 py-0.5 font-semibold text-[#002777]" title="Solo visible para los miembros del proyecto">
+                          {projectNames.get(doc.project_id) ?? 'Proyecto'}
+                        </span>
+                      )}
                       <span>•</span>
                       <span className="flex items-center gap-1 font-medium text-slate-600">
                         <HardDrive className="h-3 w-3 text-slate-400 shrink-0" />
@@ -734,6 +800,11 @@ export const KnowledgePage = () => {
                           <span>{doc.chunk_count} fragmentos indexados</span>
                         </span>
                       {(doc.version ?? 1) > 1 && <span className="font-medium text-slate-600">v{doc.version}</span>}
+                      {doc.project_id && (
+                        <span className="rounded-md bg-blue-50 px-1.5 py-0.5 font-semibold text-[#002777]" title="Solo visible para los miembros del proyecto">
+                          {projectNames.get(doc.project_id) ?? 'Proyecto'}
+                        </span>
+                      )}
                         <span>•</span>
                         <span className="flex items-center gap-1 font-medium text-slate-600">
                           <HardDrive className="h-3 w-3 text-slate-400 shrink-0" />

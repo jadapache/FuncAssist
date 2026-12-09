@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Database, FileText, Layers, ShieldCheck } from 'lucide-react'
+import { Briefcase, Database, FileText, Layers, ShieldCheck } from 'lucide-react'
 import { SourceCodeIntegrationsPanel } from '../../../features/settings/components/SourceCodeIntegrationsPanel'
 import { KnowledgeBaseSection } from '../../../features/settings/components/KnowledgeBaseSection'
 import { TemplatesPanel } from '../../../features/settings/components/TemplatesPanel'
 import { UserApprovalsPanel } from '../../../features/settings/components/UserApprovalsPanel'
+import { ProjectsAdminPanel } from '../../projects/components/ProjectsAdminPanel'
 import { useIntegrationsManager } from '../../../features/settings/hooks/useIntegrationsManager'
 import { useUserApprovalsManager } from '../../../features/settings/hooks/useUserApprovalsManager'
 import type { SettingsTabItem, TabType } from '../../../features/settings/types'
@@ -24,7 +25,8 @@ export const SettingsPage = () => {
       t === 'integrations' ||
       t === 'templates' ||
       t === 'knowledge' ||
-      t === 'approvals'
+      t === 'approvals' ||
+      t === 'projects'
     ) {
       return t as TabType
     }
@@ -51,7 +53,8 @@ export const SettingsPage = () => {
       tab === 'integrations' ||
       tab === 'templates' ||
       tab === 'knowledge' ||
-      tab === 'approvals'
+      tab === 'approvals' ||
+      tab === 'projects'
     ) {
       next = tab as TabType
     }
@@ -99,6 +102,12 @@ export const SettingsPage = () => {
           subtitle: 'Aprobación de nuevos usuarios',
           icon: ShieldCheck,
           badgeCount: userApprovalsManager.pendingRequests.length,
+        },
+        {
+          id: 'projects' as TabType,
+          label: 'Proyectos',
+          subtitle: 'Proyectos y sus miembros',
+          icon: Briefcase,
         },
       ]
       : []),
@@ -182,6 +191,7 @@ export const SettingsPage = () => {
           )}
         </div>
       )}
+      {isAdmin && activeTab === 'projects' && <ProjectsAdminPanel />}
       </div>
     </div>
   )

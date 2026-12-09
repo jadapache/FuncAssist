@@ -35,17 +35,20 @@ export type KnowledgeExportResponse = {
 }
 
 export const knowledgeApi = {
-  listDocuments: () =>
-    fetch(`${API_BASE}/api/knowledge/documents`, {
+  /** General documents plus the user's projects; with `projectId`, general plus that project. */
+  listDocuments: (projectId?: string) =>
+    fetch(`${API_BASE}/api/knowledge/documents${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`, {
       headers: { ...getAuthHeaders() },
     }).then((r) =>
       handleResponse<{ documents: KnowledgeDocument[] }>(r),
     ),
 
-  uploadDocument: async (file: File, tags: string) => {
+  /** `projectId` empty or omitted uploads to the general knowledge base, shared with everyone. */
+  uploadDocument: async (file: File, tags: string, projectId = '') => {
     const form = new FormData()
     form.append('file', file)
     form.append('tags', tags)
+    form.append('project_id', projectId)
     return fetch(`${API_BASE}/api/knowledge/documents`, {
       method: 'POST',
       headers: { ...getAuthHeaders() },
@@ -53,12 +56,13 @@ export const knowledgeApi = {
     }).then((r) => handleResponse<{ document: KnowledgeDocument }>(r))
   },
 
-  uploadDocumentsBatch: async (files: File[], tags: string) => {
+  uploadDocumentsBatch: async (files: File[], tags: string, projectId = '') => {
     const form = new FormData()
     for (const file of files) {
       form.append('files', file)
     }
     form.append('tags', tags)
+    form.append('project_id', projectId)
     return fetch(`${API_BASE}/api/knowledge/documents/batch`, {
       method: 'POST',
       headers: { ...getAuthHeaders() },

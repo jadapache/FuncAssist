@@ -10,6 +10,8 @@ export type KnowledgeDocument = {
   version?: number
   source_type?: string
   index_status?: string
+  /** null/undefined: general document, visible to everyone. */
+  project_id?: string | null
   /** Set on upload when the same bytes were already in the knowledge base. */
   duplicate?: boolean
 }

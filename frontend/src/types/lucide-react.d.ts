@@ -22,6 +22,7 @@ declare module 'lucide-react' {
   export const Ban: LucideIcon
   export const Bold: LucideIcon
   export const BookOpen: LucideIcon
+  export const Briefcase: LucideIcon
   export const Bot: LucideIcon
   export const Brain: LucideIcon
   export const Calendar: LucideIcon
