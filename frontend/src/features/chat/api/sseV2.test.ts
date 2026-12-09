@@ -28,6 +28,28 @@ describe('SseFrameParser', () => {
   })
 })
 
+describe('applyV2Event forward compatibility', () => {
+  it('ignores unknown event names without emitting or throwing', () => {
+    const state = newState()
+    const onChunk = vi.fn()
+    const onEvent = vi.fn()
+    for (const name of ['approval_required', 'citation', 'run_checkpoint', 'step_started']) {
+      expect(() => applyV2Event(name, { run_id: 'r1', step_id: 's1' }, state, { onChunk, onEvent })).not.toThrow()
+    }
+    expect(onChunk).not.toHaveBeenCalled()
+    expect(onEvent).not.toHaveBeenCalled()
+    expect(state).toEqual(newState())
+  })
+
+  it('tolerates new fields (run_id, step_id, tool_call_id) on known events', () => {
+    const state = newState()
+    const onChunk = vi.fn()
+    applyV2Event('delta', { text: 'Hola', run_id: 'r1', step_id: 's1', sequence: 3 }, state, { onChunk })
+    applyV2Event('tool_result', { id: 't1', name: 'x', tool_call_id: 't1', duration_ms: 12 }, state, { onChunk })
+    expect(state.accumulatedText).toBe('Hola')
+  })
+})
+
 describe('applyV2Event', () => {
   it('rebuilds artifact markup for the chat UI parser', () => {
     const state = newState()
